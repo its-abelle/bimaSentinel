@@ -108,6 +108,14 @@ async def run_investigation(claim: dict) -> AsyncGenerator[str, None]:
                 db_claim.status = "completed"
                 await session.commit()
 
+                # Dispatch SMS via Africa's Talking (sandbox)
+                if db_claim.send_sms and db_claim.sms_body and db_claim.customer_phone:
+                    from backend.services.sms_service import dispatch_sms
+                    await dispatch_sms(
+                        phone=db_claim.customer_phone,
+                        message=db_claim.sms_body,
+                    )
+
         yield _sse("complete", {"claim_id": claim_id, "status": "completed"})
 
     except Exception as exc:
@@ -181,10 +189,6 @@ def _update_claim_from_state(db_claim, state: MainState):
     if "email_subject" in state:
         db_claim.email_subject = state.get("email_subject", "")
 
-    # TODO: Dispatch SMS via backend SMS gateway (e.g., Twilio, Africastalking)
-    #       - If db_claim.send_sms and db_claim.sms_body:
-    #           dispatch_sms(phone=db_claim.customer_phone, body=db_claim.sms_body)
-    #
     # TODO: Dispatch email via backend email gateway (e.g., SMTP, SendGrid)
     #       - If db_claim.send_email and db_claim.email_body:
     #           dispatch_email(to=db_claim.customer_email,

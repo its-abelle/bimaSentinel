@@ -17,5 +17,9 @@ class Settings:
     MAX_RECURSION_LIMIT: int = 100
     CORS_ORIGINS: list[str] = ["*"]
 
+    # Africa's Talking SMS
+    AT_API_KEY: str = os.getenv("AT_API_KEY", "")
+    AT_USERNAME: str = os.getenv("AT_USERNAME", "sandbox")
+
 
 settings = Settings()
