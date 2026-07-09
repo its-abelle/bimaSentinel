@@ -36,4 +36,9 @@ async def make_decision(
     claim.status = "finalized"
     await db.commit()
 
+    # Dispatch SMS after human decision
+    if claim.send_sms and claim.sms_body and claim.customer_phone:
+        from backend.services.sms_service import dispatch_sms
+        await dispatch_sms(phone=claim.customer_phone, message=claim.sms_body)
+
     return {"claim_id": claim_id, "status": "finalized", "decision": body.decision}

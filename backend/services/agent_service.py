@@ -108,14 +108,6 @@ async def run_investigation(claim: dict) -> AsyncGenerator[str, None]:
                 db_claim.status = "completed"
                 await session.commit()
 
-                # Dispatch SMS via Africa's Talking (sandbox)
-                if db_claim.send_sms and db_claim.sms_body and db_claim.customer_phone:
-                    from backend.services.sms_service import dispatch_sms
-                    await dispatch_sms(
-                        phone=db_claim.customer_phone,
-                        message=db_claim.sms_body,
-                    )
-
         yield _sse("complete", {"claim_id": claim_id, "status": "completed"})
 
     except Exception as exc:
