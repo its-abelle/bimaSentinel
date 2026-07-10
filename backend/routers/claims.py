@@ -15,6 +15,15 @@ async def create_claim(body: ClaimCreate, db: AsyncSession = Depends(get_db)):
     db.add(claim)
     await db.commit()
     await db.refresh(claim)
+
+    # Dispatch SMS — claim submission notification
+    if claim.customer_phone:
+        from backend.services.sms_service import dispatch_sms
+        await dispatch_sms(
+            phone=claim.customer_phone,
+            message="BimaSentinel: Thank you for submitting your claim. It is now under review. We will update you once a decision has been made.",
+        )
+
     return claim
 
 
