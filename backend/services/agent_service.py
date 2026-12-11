@@ -207,7 +207,7 @@ def _update_claim_from_state(db_claim, state: MainState):
         "docs_submitted", "id_valid", "police_abstract_valid", "p50_form_valid",
         "kra_pin_valid", "driving_license_valid", "claimant_name_consistent",
         "all_docs_age_valid",
-        "document_risk_score", "document_risk_level",
+        "document_id_number", "document_risk_score", "document_risk_level",
         "report_found", "report_valid", "report_number", "incident_type",
         "report_date", "days_between_incident_and_report", "date_gap_acceptable",
         "reporting_station", "station_valid", "officer_name", "officer_badge",

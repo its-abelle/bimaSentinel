@@ -12,7 +12,7 @@ router = APIRouter(prefix="/api/claims", tags=["investigation"])
 DOCUMENT_NAMES = {
     "police_abstract": "Police Abstract",
     "p50_form": "P50 Form",
-    "id_card": "National ID",
+    "id_card": "ID Card",
     "damage_photo": "Damage Photo",
 }
 

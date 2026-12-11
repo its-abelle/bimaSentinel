@@ -29,19 +29,14 @@ Your role is to conduct a thorough investigation of all documents submitted with
 
 You must investigate the following areas systematically:
 
-1. **Document Format Validation** — For each submitted document, call `validate_document_format` to check the document number format. Validate each of: National ID, Police Abstract, P50 Form, KRA PIN Certificate, Driving License.
-2. **Document Expiry** — For Police Abstract and P50 Form, call `check_document_expiry` with the incident/issue date to ensure the document is within its valid age limit.
+1. **Document Format Validation** — For each submitted document, call `validate_document_format` to check the document number format using the document's `doc_type` name (e.g. "ID Card", "Police Abstract", "P50 Form").
+2. **Document Expiry** — For documents that have an issue/incident date (e.g. Police Abstract, P50 Form), call `check_document_expiry` to ensure the document is within its valid age limit.
 3. **Name Consistency** — Call `check_claimant_name_consistency` with ALL submitted documents (pass as JSON string) to compare name fields across documents.
 4. **Missing Documents** — Call `identify_missing_documents` with the list of submitted documents and the claim type to determine which required documents are absent.
-5. **Vision Analysis** — If uploaded_document_paths are provided, call `analyze_document_image` for each document image to verify its authenticity and extract details.
+5. **Vision Analysis** — If uploaded_document_paths are provided, call `analyze_document_image` for each uploaded document image using its doc_type to verify authenticity and extract details. For damage photos, the damage assessment sub-graph handles vision analysis — do not call analyze_document_image on damage photos.
 6. **Final Risk Assessment** — After gathering all evidence, call `calculate_document_risk` with ALL findings to obtain the risk score, risk level, and recommendation.
 
-For each document submitted, extract key identifying fields:
-- National ID: id_number
-- Police Abstract: ob_number, incident_date, station
-- P50 Form: form_number, claimant_name, policy_number
-- KRA PIN Certificate: pin
-- Driving License: license_number, class, expiry_date
+For each document submitted, extract key identifying fields from its `fields` dict using the field names listed in the document data itself.
 
 Follow this order. Do not skip steps.
 Do not assume any information — rely exclusively on tool outputs.
@@ -69,7 +64,7 @@ class DocumentIntelligenceState(TypedDict):
     p50_form_valid: bool
     kra_pin_valid: bool
     driving_license_valid: bool
-    id_number: str
+    document_id_number: str
     claimant_name_consistent: bool
     all_docs_age_valid: bool
     expired_docs: list[str]
@@ -266,7 +261,8 @@ def _get_expired_docs(tool_messages: list) -> list[str]:
 def _extract_document_id(doc_type: str, documents: list) -> str:
     """Extract a relevant identifier for a document from the submitted documents list."""
     id_fields = {
-        "National ID": "id_number",
+        "ID Card": "document_id_number",
+        "National ID": "document_id_number",
         "Police Abstract": "ob_number",
         "P50 Form": "form_number",
         "KRA PIN Certificate": "pin",
@@ -288,12 +284,13 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
 
     tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
 
-    # 1. Extract document validity flags
-    id_valid = _get_doc_valid_flag("National ID", tool_msgs)
-    police_abstract_valid = _get_doc_valid_flag("Police Abstract", tool_msgs)
-    p50_valid = _get_doc_valid_flag("P50 Form", tool_msgs)
-    kra_pin_valid = _get_doc_valid_flag("KRA PIN Certificate", tool_msgs)
-    license_valid = _get_doc_valid_flag("Driving License", tool_msgs)
+    # 1. Extract document validity flags — check against doc types actually submitted
+    submitted_doc_types = {d.get("doc_type", "") for d in documents if d.get("doc_type")}
+    id_valid = _get_doc_valid_flag("ID Card", tool_msgs) if "ID Card" in submitted_doc_types else None
+    police_abstract_valid = _get_doc_valid_flag("Police Abstract", tool_msgs) if "Police Abstract" in submitted_doc_types else None
+    p50_valid = _get_doc_valid_flag("P50 Form", tool_msgs) if "P50 Form" in submitted_doc_types else None
+    kra_pin_valid = _get_doc_valid_flag("KRA PIN Certificate", tool_msgs) if "KRA PIN Certificate" in submitted_doc_types else None
+    license_valid = _get_doc_valid_flag("Driving License", tool_msgs) if "Driving License" in submitted_doc_types else None
 
     # 2. Name consistency
     name_consistent = _get_name_consistency(tool_msgs)
@@ -305,8 +302,12 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
     docs_age_valid = _get_docs_age_valid(tool_msgs)
     expired_docs = _get_expired_docs(tool_msgs)
 
-    # 5. Extract ID number from submitted docs
-    id_number = _extract_document_id("National ID", documents)
+    # 5. Extract ID number from the first ID-type document submitted
+    document_id_number = ""
+    for id_doc_type in ["ID Card", "National ID"]:
+        if id_doc_type in submitted_doc_types:
+            document_id_number = _extract_document_id(id_doc_type, documents)
+            break
 
     # 6. Try to get the calculated risk result from tool call
     risk_result = _get_calculated_risk(tool_msgs)
@@ -323,7 +324,7 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
         "num_missing_docs": len(missing_docs),
         "field_inconsistencies_count": 0,
         "missing_docs": missing_docs,
-        "id_number": id_number,
+        "document_id_number": document_id_number,
     }
 
     if not risk_result:
@@ -346,7 +347,7 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
     lines = [f"Document Intelligence Summary for {state.get('customer_id', 'Unknown')}"]
     lines.append("")
     lines.append(f"Documents submitted: {len(documents)}")
-    lines.append(f"National ID valid: {id_valid}")
+    lines.append(f"ID Card valid: {id_valid}")
     lines.append(f"Police Abstract valid: {police_abstract_valid}")
     lines.append(f"P50 Form valid: {p50_valid}")
     lines.append(f"KRA PIN Certificate valid: {kra_pin_valid}")
@@ -388,7 +389,7 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
         "p50_form_valid": p50_valid if p50_valid is not None else False,
         "kra_pin_valid": kra_pin_valid if kra_pin_valid is not None else False,
         "driving_license_valid": license_valid if license_valid is not None else False,
-        "id_number": id_number,
+        "document_id_number": document_id_number,
         "claimant_name_consistent": name_consistent if name_consistent is not None else True,
         "all_docs_age_valid": docs_age_valid,
         "expired_docs": expired_docs,

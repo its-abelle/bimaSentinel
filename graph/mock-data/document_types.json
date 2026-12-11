@@ -1,6 +1,6 @@
 [
   {
-    "doc_type": "National ID",
+    "doc_type": "ID Card",
     "valid_prefixes": ["ID-"],
     "expected_fields": ["id_number", "full_name", "date_of_birth", "photo"],
     "max_age_days": null

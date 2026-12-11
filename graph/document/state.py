@@ -13,7 +13,7 @@ class DocumentOutputState(TypedDict):
     p50_form_valid: bool
     kra_pin_valid: bool
     driving_license_valid: bool
-    id_number: str
+    document_id_number: str
     claimant_name_consistent: bool
     all_docs_age_valid: bool
     expired_docs: list[str]

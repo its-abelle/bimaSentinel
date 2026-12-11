@@ -127,6 +127,7 @@ class MainState(TypedDict):
     expired_docs: list[str]
     missing_docs: list[str]
     field_inconsistencies: list[str]
+    document_id_number: str
     document_risk_score: int
     document_risk_level: str
 

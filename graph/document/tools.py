@@ -18,7 +18,7 @@ def validate_document_format(doc_type: str, doc_number: str) -> str:
     """Validate a document number format against known document types. Returns whether the format is valid and the expected fields for that document type.
 
     Parameters:
-        doc_type: Type of document (e.g. National ID, Police Abstract, P50 Form, KRA PIN Certificate, Driving License)
+        doc_type: Type of document (e.g. ID Card, Police Abstract, P50 Form, KRA PIN Certificate, Driving License)
         doc_number: The document number to validate
     """
     result = _doc_repo.validate_doc_number(doc_type, doc_number)
@@ -93,7 +93,7 @@ def check_claimant_name_consistency(documents: str) -> str:
         return json.dumps({"consistent": True, "name_count": 0, "unique_names": [], "reason": "Need at least 2 documents to compare"})
 
     name_fields_per_type = {
-        "National ID": ["full_name"],
+        "ID Card": ["full_name"],
         "Police Abstract": ["officer_name"],
         "P50 Form": ["claimant_name"],
         "KRA PIN Certificate": ["full_name"],
@@ -131,10 +131,10 @@ def check_claimant_name_consistency(documents: str) -> str:
 # ---------------------------------------------------------------------------
 
 _REQUIRED_DOCS_BY_CLAIM_TYPE = {
-    "motor_vehicle": ["National ID", "Police Abstract", "P50 Form", "Driving License"],
-    "theft": ["National ID", "Police Abstract", "P50 Form", "Driving License"],
-    "third_party": ["National ID", "Police Abstract", "P50 Form", "Driving License"],
-    "default": ["National ID", "Police Abstract", "P50 Form"],
+    "motor_vehicle": ["ID Card", "Police Abstract", "P50 Form", "Driving License"],
+    "theft": ["ID Card", "Police Abstract", "P50 Form", "Driving License"],
+    "third_party": ["ID Card", "Police Abstract", "P50 Form", "Driving License"],
+    "default": ["ID Card", "Police Abstract", "P50 Form"],
 }
 
 
@@ -178,7 +178,7 @@ def analyze_document_image(image_path: str, doc_type: str, customer_name: str) -
 
     Parameters:
         image_path: Absolute filesystem path to the uploaded document image.
-        doc_type: Type of document (National ID, Police Abstract, P50 Form, KRA PIN Certificate, Driving License).
+        doc_type: Type of document (ID Card, Police Abstract, P50 Form, KRA PIN Certificate, Driving License).
         customer_name: The claimant's full name (for consistency checking).
     """
     prompt = (
@@ -226,7 +226,7 @@ def calculate_document_risk(
     """Calculate the document risk score, risk level, and recommendation based on all investigation findings. Call this after gathering all document data.
 
     Parameters:
-        id_valid: Whether the National ID format is valid
+        id_valid: Whether the ID Card format is valid
         police_abstract_valid: Whether the Police Abstract format is valid
         p50_valid: Whether the P50 Form format is valid
         kra_pin_valid: Whether the KRA PIN Certificate format is valid

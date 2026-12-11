@@ -115,6 +115,7 @@ class Claim(Base):
     expired_docs = Column(JSON, default=list)
     missing_docs = Column(JSON, default=list)
     field_inconsistencies = Column(JSON, default=list)
+    document_id_number = Column(String(50), default="")
     document_risk_score = Column(Integer, default=0)
     document_risk_level = Column(String(20), default="")
 

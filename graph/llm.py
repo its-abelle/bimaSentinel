@@ -2,11 +2,13 @@ from os import getenv
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
+from langchain_qwq import ChatQwen
 from graph.config import cfg
 from graph.logging import logger
 
-GOOGLE_MODELS = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
-GROQ_MODELS = ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.6-27b", "qwen/qwen3-32b"]
+GOOGLE_MODELS = ["gemini-3.5-flash", "gemini-2.5-flash"]
+GROQ_MODELS = ["llama-3.3-70b-versatile"]
+QWEN_MODELS: list[str] = []
 
 def model_fallbacks(default_provider: str):
     preferred_provider = getenv("BIMA_LLM_PREFERRED_PROVIDER", "")

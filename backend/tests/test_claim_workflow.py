@@ -6,9 +6,11 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.config import settings
+from backend.db import database as database_module
 from backend.db.database import Base
 from backend.db.models import Claim
 from backend.main import app
@@ -49,6 +51,7 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         self.addCleanup(temporary.cleanup)
         temporary_path = Path(temporary.name)
         engine = create_async_engine(f"sqlite+aiosqlite:///{temporary_path / 'claims.db'}")
+        self.engine = engine
         self.addAsyncCleanup(engine.dispose)
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
@@ -168,3 +171,17 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertIn('"event": "complete"', (await self.client.get(f"{path}/stream")).text)
         self.assertEqual(len(self.graph.calls), 2)
+
+    async def test_startup_upgrades_older_claims_database(self):
+        claim_id = await self.create_claim()
+        async with self.engine.begin() as connection:
+            await connection.execute(text("ALTER TABLE claims DROP COLUMN document_id_number"))
+
+        with patch.object(database_module, "engine", self.engine):
+            await database_module.init_db()
+            await database_module.init_db()
+
+        async with self.sessions() as session:
+            claim = await session.get(Claim, claim_id)
+            self.assertEqual(claim.vehicle_registration, "KAA 001A")
+            self.assertEqual(claim.document_id_number, "")

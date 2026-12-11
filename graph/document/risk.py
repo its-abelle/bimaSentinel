@@ -44,8 +44,8 @@ def compute_risk_score(data: dict) -> dict:
     # --- Immediate FAIL conditions ---
     if not data.get("id_valid"):
         score += 100
-        findings.append("National ID missing or invalid format — immediate flag")
-        evidence.append({"key": "National ID", "value": "Invalid or missing"})
+        findings.append("ID Card missing or invalid format — immediate flag")
+        evidence.append({"key": "ID Card", "value": "Invalid or missing"})
 
     if not data.get("police_abstract_valid"):
         score += 30
@@ -129,7 +129,7 @@ def build_findings_and_evidence(data: dict) -> tuple[list[str], list[dict]]:
 
     # Document validation results
     doc_labels = [
-        ("id_valid", "National ID", "National ID"),
+        ("id_valid", "ID Card", "ID Card"),
         ("police_abstract_valid", "Police Abstract", "Police Abstract"),
         ("p50_valid", "P50 Form", "P50 Form"),
         ("kra_pin_valid", "KRA PIN Certificate", "KRA PIN Certificate"),
@@ -168,8 +168,8 @@ def build_findings_and_evidence(data: dict) -> tuple[list[str], list[dict]]:
             evidence.append({"key": "Missing Document", "value": md})
 
     # ID number
-    id_number = data.get("id_number", "")
+    id_number = data.get("document_id_number", "")
     if id_number:
-        evidence.append({"key": "National ID Number", "value": id_number})
+        evidence.append({"key": "ID Card Number", "value": id_number})
 
     return findings, evidence
