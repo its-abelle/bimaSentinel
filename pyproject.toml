@@ -1,7 +1,7 @@
 [project]
 name = "bimasential"
 version = "0.1.0"
-description = "Add your description here"
+description = "AI-assisted motor insurance claims investigation for Kenya, with traceable risk findings and human review."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
