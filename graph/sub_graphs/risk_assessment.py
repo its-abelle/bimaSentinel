@@ -40,7 +40,7 @@ class RiskAssessmentState(TypedDict):
 
 def initialize(state: RiskAssessmentState) -> dict:
     input_data = {
-        k: state.get(k, 0) if "score" in k else state.get(k, "UNKNOWN")
+        k: state[k]
         for k in [
             "vehicle_risk_score", "vehicle_risk_level",
             "policy_risk_score", "policy_risk_level",
@@ -50,6 +50,7 @@ def initialize(state: RiskAssessmentState) -> dict:
             "damage_risk_score", "damage_risk_level",
             "fraud_risk_score", "fraud_risk_level",
         ]
+        if k in state
     }
     result = aggregate_risk(input_data)
     return {"messages": [], **result}

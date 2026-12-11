@@ -2,9 +2,8 @@ import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { Loader2, Send, Search, UserCheck, AlertCircle } from "lucide-react"
 import type { ClaimCreate, CustomerInfo } from "@/types/claim"
-import { lookupCustomer, createClaim, startInvestigation } from "@/lib/api"
-import ImageUpload from "./ImageUpload"
-import { cn } from "@/lib/utils"
+import { lookupCustomer, createClaim, startInvestigation, uploadDocument } from "@/lib/api"
+import ImageUpload, { type ClaimAttachment } from "./ImageUpload"
 
 type Step = "lookup" | "form"
 
@@ -16,7 +15,9 @@ export default function ClaimForm() {
   const [lookupError, setLookupError] = useState("")
   const [lookingUp, setLookingUp] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const [files, setFiles] = useState<File[]>([])
+  const [files, setFiles] = useState<ClaimAttachment[]>([])
+  const [draftId, setDraftId] = useState<string | null>(null)
+  const [submitError, setSubmitError] = useState("")
 
   const [selectedVehicle, setSelectedVehicle] = useState("")
   const [selectedPolicy, setSelectedPolicy] = useState("")
@@ -40,10 +41,10 @@ export default function ClaimForm() {
         (p) => data.vehicles.length > 0 && p.vehicle_registration === data.vehicles[0].registration
       )
       if (matchingPolicy) setSelectedPolicy(matchingPolicy.policy_number)
-      else if (data.policies.length > 0) setSelectedPolicy(data.policies[0].policy_number)
+      else setSelectedPolicy("")
       setStep("form")
     } catch {
-      setLookupError("Customer not found. Enter details manually or check the ID.")
+      setLookupError("Could not find this customer. Check the ID and try again.")
     } finally {
       setLookingUp(false)
     }
@@ -58,8 +59,9 @@ export default function ClaimForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!customer) return
+    if (!customer || submitting || files.some((file) => !file.type)) return
     setSubmitting(true)
+    setSubmitError("")
     try {
       const payload: ClaimCreate = {
         vehicle_registration: selectedVehicle,
@@ -75,26 +77,26 @@ export default function ClaimForm() {
         customer_phone: customer.phone,
       }
 
-      const claim = await createClaim(payload)
-
-      const docTypes = ["police_abstract", "p50_form", "id_card", "damage_photo", "damage_photo"]
-      for (let i = 0; i < files.length; i++) {
-        const dt = i < docTypes.length ? docTypes[i] : "other"
-        await fetch(`/api/claims/${claim.id}/documents`, {
-          method: "POST",
-          body: (() => {
-            const fd = new FormData()
-            fd.append("file", files[i])
-            fd.append("doc_type", dt)
-            return fd
-          })(),
-        })
+      let claimId = draftId
+      if (!claimId) {
+        claimId = (await createClaim(payload)).id
+        setDraftId(claimId)
       }
 
-      await startInvestigation(claim.id)
-      navigate(`/claims/${claim.id}`)
-    } catch (e) {
-      alert(e instanceof Error ? e.message : "Failed to submit claim")
+      for (const attachment of files.filter((item) => !item.uploaded)) {
+        try {
+          await uploadDocument(claimId, attachment.file, attachment.type)
+          setFiles((previous) => previous.map((item) => item.id === attachment.id ? { ...item, uploaded: true } : item))
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : "Could not upload this file."
+          throw new Error(`${attachment.file.name}: ${detail}`)
+        }
+      }
+
+      await startInvestigation(claimId)
+      navigate(`/claims/${claimId}`)
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "Could not submit the claim.")
     } finally {
       setSubmitting(false)
     }
@@ -103,22 +105,22 @@ export default function ClaimForm() {
   // ── Step 1: Customer Lookup ──
   if (step === "lookup") {
     return (
-      <div className="rounded-lg border border-border bg-surface p-8">
-        <div className="mx-auto max-w-md text-center">
-          <UserCheck size={40} className="mx-auto mb-4 text-primary" />
-          <h2 className="mb-2 font-display text-xl font-semibold">Welcome</h2>
+      <div className="rounded-xl border border-border bg-surface p-5 sm:p-8">
+        <div className="mx-auto max-w-lg">
+          <h2 className="mb-2 font-display text-xl font-semibold">Find a claimant</h2>
           <p className="mb-6 text-sm text-text-secondary">
-            Enter your customer ID to get started. Your details and policies will be pre-filled.
+            Enter the customer ID to retrieve their vehicles and policies.
           </p>
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <input
               type="text"
+              aria-label="Customer ID"
               value={customerId}
               onChange={(e) => setCustomerId(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleLookup()}
               placeholder="e.g. CUS-001"
-              className="flex-1 rounded-md border border-border bg-[#F8F7F4] px-4 py-2.5 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
+              className="min-w-0 flex-1 rounded-md border border-border bg-background px-4 py-2.5 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
             />
             <button
               onClick={handleLookup}
@@ -138,7 +140,7 @@ export default function ClaimForm() {
           )}
 
           <div className="mt-6 text-xs text-muted">
-            <p>Test IDs: <code className="rounded bg-[#F8F7F4] px-1.5 py-0.5 font-mono">CUS-001</code> · <code className="rounded bg-[#F8F7F4] px-1.5 py-0.5 font-mono">CUS-002</code> · <code className="rounded bg-[#F8F7F4] px-1.5 py-0.5 font-mono">CUS-003</code></p>
+            <p>Test IDs: <code className="rounded bg-background px-1.5 py-0.5 font-mono">CUS-001</code> · <code className="rounded bg-background px-1.5 py-0.5 font-mono">CUS-002</code> · <code className="rounded bg-background px-1.5 py-0.5 font-mono">CUS-003</code></p>
           </div>
         </div>
       </div>
@@ -162,16 +164,16 @@ export default function ClaimForm() {
         </div>
       </div>
 
-      {/* Vehicle & Policy selection */}
+      <fieldset disabled={submitting || draftId !== null} className="space-y-6">
       <div className="rounded-lg border border-border bg-surface p-6">
         <h2 className="mb-4 font-display text-lg font-semibold">Vehicle & Policy</h2>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted uppercase tracking-wider">Vehicle</span>
             <select
               value={selectedVehicle}
               onChange={(e) => handleVehicleChange(e.target.value)}
-              className="rounded-md border border-border bg-[#F8F7F4] px-3 py-2 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
+              className="rounded-md border border-border bg-background px-3 py-2 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
             >
               {customer?.vehicles.map((v) => (
                 <option key={v.registration} value={v.registration}>
@@ -185,7 +187,7 @@ export default function ClaimForm() {
             <select
               value={selectedPolicy}
               onChange={(e) => setSelectedPolicy(e.target.value)}
-              className="rounded-md border border-border bg-[#F8F7F4] px-3 py-2 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
+              className="rounded-md border border-border bg-background px-3 py-2 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
             >
               {customer?.policies
                 .filter((p) => !selectedVehicle || p.vehicle_registration === selectedVehicle)
@@ -202,7 +204,7 @@ export default function ClaimForm() {
       {/* Incident */}
       <div className="rounded-lg border border-border bg-surface p-6">
         <h2 className="mb-4 font-display text-lg font-semibold">Incident</h2>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted uppercase tracking-wider">Police Report No.</span>
             <input
@@ -210,7 +212,7 @@ export default function ClaimForm() {
               value={form.police_report_number}
               onChange={(e) => setForm((p) => ({ ...p, police_report_number: e.target.value }))}
               placeholder="OB/XX/2024"
-              className="rounded-md border border-border bg-[#F8F7F4] px-3 py-2 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
+              className="rounded-md border border-border bg-background px-3 py-2 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
             />
           </label>
           <label className="flex flex-col gap-1">
@@ -219,28 +221,30 @@ export default function ClaimForm() {
               type="date"
               value={form.incident_date}
               onChange={(e) => setForm((p) => ({ ...p, incident_date: e.target.value }))}
-              className="rounded-md border border-border bg-[#F8F7F4] px-3 py-2 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
+              className="rounded-md border border-border bg-background px-3 py-2 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
             />
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted uppercase tracking-wider">Claim Amount (KES)</span>
             <input
               type="number"
+              min="0"
+              step="0.01"
               value={form.claim_amount || ""}
               onChange={(e) => setForm((p) => ({ ...p, claim_amount: e.target.value ? Number(e.target.value) : 0 }))}
               placeholder="250,000"
-              className="rounded-md border border-border bg-[#F8F7F4] px-3 py-2 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
+              className="rounded-md border border-border bg-background px-3 py-2 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
             />
           </label>
           <div />
-          <div className="col-span-2">
+          <div className="sm:col-span-2">
             <label className="flex flex-col gap-1">
               <span className="text-xs font-medium text-muted uppercase tracking-wider">Damage Description</span>
               <textarea
                 value={form.damage_description}
                 onChange={(e) => setForm((p) => ({ ...p, damage_description: e.target.value }))}
                 placeholder="Describe the incident — what happened, when, where, and the extent of damage..."
-                className="w-full resize-none rounded-md border border-border bg-[#F8F7F4] p-3 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
+                className="w-full resize-none rounded-md border border-border bg-background p-3 text-sm text-text outline-none focus:border-primary-light focus:ring-1 focus:ring-primary-light"
                 rows={3}
               />
             </label>
@@ -248,23 +252,31 @@ export default function ClaimForm() {
         </div>
       </div>
 
+      </fieldset>
+
       {/* Upload */}
       <div className="rounded-lg border border-border bg-surface p-6">
         <h2 className="mb-4 font-display text-lg font-semibold">Upload Documents</h2>
         <p className="mb-3 text-xs text-text-secondary">
-          Upload police abstract, P50 form, ID card, and damage photos. The AI agent will analyze images using vision.
+          Choose a document type for each file. Uploaded PDFs are available for officer review.
         </p>
-        <ImageUpload files={files} onChange={setFiles} />
+        <ImageUpload files={files} onChange={setFiles} disabled={submitting} />
       </div>
 
-      {/* Submit */}
+      {submitError && (
+        <div role="alert" className="rounded-md border border-negative/25 bg-surface p-4 text-sm text-negative">
+          <p>{submitError}</p>
+          {draftId && <p className="mt-1">Your claim is saved. Correct any remaining attachments and try again.</p>}
+        </div>
+      )}
+      {files.some((file) => !file.type) && <p className="text-sm text-text-secondary">Select a type for every attachment to continue.</p>}
       <button
         type="submit"
-        disabled={submitting || !selectedVehicle || !selectedPolicy}
+        disabled={submitting || !selectedVehicle || !selectedPolicy || files.some((file) => !file.type)}
         className="flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-6 py-3 font-display text-base font-semibold text-white transition-colors hover:bg-primary-light disabled:opacity-50"
       >
         {submitting ? <Loader2 size={18} className="animate-spin" /> : <Send size={18} />}
-        {submitting ? "Submitting..." : "Submit Claim"}
+        {submitting ? "Saving claim…" : draftId ? "Continue submission" : "Submit and investigate"}
       </button>
     </form>
   )

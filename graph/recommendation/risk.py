@@ -4,7 +4,14 @@ def generate_recommendation(inputs: dict) -> dict:
     confidence = inputs.get("confidence", 0)
     breakdown = inputs.get("breakdown", {})
 
-    if risk_level == "CRITICAL":
+    if risk_level not in ("LOW", "MEDIUM", "HIGH", "CRITICAL"):
+        category = "MANUAL_REVIEW"
+        rec = "MANUAL_REVIEW"
+        settlement = 0
+        conditions = ["Verify the missing investigation results before making a decision"]
+        actions = ["Review the incomplete checks"]
+        rationale = inputs.get("override_reason") or "One or more investigation checks did not produce a usable result."
+    elif risk_level == "CRITICAL":
         category = "REJECT"
         rec = "REJECT_CLAIM"
         settlement = 0
@@ -35,7 +42,7 @@ def generate_recommendation(inputs: dict) -> dict:
 
     findings = [f"Final recommendation: {rec}"]
     evidence = [{"key": "Recommendation Category", "value": category}]
-    confidence_adj = confidence if risk_level in ("LOW", "MEDIUM") else max(confidence, 0.8)
+    confidence_adj = max(confidence, 0.8) if risk_level in ("HIGH", "CRITICAL") else confidence
 
     return {
         "final_recommendation": rec,

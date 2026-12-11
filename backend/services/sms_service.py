@@ -1,9 +1,23 @@
 """Africa's Talking SMS gateway — sandbox."""
 
+import logging
+
 import httpx
 from backend.config import settings
 
 SMS_URL = "https://api.sandbox.africastalking.com/version1/messaging"
+logger = logging.getLogger(__name__)
+
+
+async def notify_customer(phone: str, message: str) -> None:
+    if not settings.AT_API_KEY:
+        return
+    try:
+        result = await dispatch_sms(phone, message)
+        if not result["success"]:
+            logger.warning("SMS gateway rejected a claim notification. Status: %s", result.get("status_code"))
+    except (httpx.HTTPError, ValueError):
+        logger.warning("SMS gateway request failed")
 
 
 def _normalize_phone(phone: str) -> str:

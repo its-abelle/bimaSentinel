@@ -9,13 +9,18 @@ from fastapi.staticfiles import StaticFiles
 from backend.config import settings
 from backend.db.database import init_db
 from backend.routers import claims, customers, dashboard, documents, investigation
+from backend.services.agent_service import mark_interrupted_runs, stop_active_runs
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     await init_db()
-    yield
+    await mark_interrupted_runs()
+    try:
+        yield
+    finally:
+        await stop_active_runs()
 
 
 app = FastAPI(

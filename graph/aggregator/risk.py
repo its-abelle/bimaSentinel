@@ -4,6 +4,7 @@ def aggregate_risk(inputs: dict) -> dict:
     levels = []
     findings = []
     evidence = []
+    missing = []
 
     agent_fields = [
         ("vehicle", "vehicle_risk_score", "vehicle_risk_level"),
@@ -16,15 +17,26 @@ def aggregate_risk(inputs: dict) -> dict:
     ]
 
     for name, score_key, level_key in agent_fields:
-        score = inputs.get(score_key, 0)
+        score = inputs.get(score_key)
         level = inputs.get(level_key, "UNKNOWN")
+        if (
+            not isinstance(score, (int, float))
+            or not 0 <= score <= 100
+            or level not in ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+        ):
+            missing.append(name)
+            score, level = 0, "UNKNOWN"
         scores.append(score)
         levels.append(level)
         if level == "CRITICAL":
             findings.append(f"{name.title()}: CRITICAL — overriding")
             evidence.append({"key": f"{name.title()} Risk", "value": "CRITICAL"})
 
-    if "CRITICAL" in levels:
+    if missing:
+        overall, level, rec = 0, "UNKNOWN", "WARNING"
+        override = f"Checks without a usable risk result: {', '.join(missing)}"
+        findings.append(override)
+    elif "CRITICAL" in levels:
         overall = 100
         level = "CRITICAL"
         rec = "FAIL"
@@ -52,15 +64,16 @@ def aggregate_risk(inputs: dict) -> dict:
             override = f"{high_count} sub-agents returned HIGH risk — escalated to CRITICAL"
 
     confidence = min(overall / 100.0 + 0.3, 1.0) if level in ("CRITICAL", "HIGH") else max(0.5, 1.0 - overall / 100.0)
-    confidence = round(confidence, 2)
+    confidence = 0.0 if missing else round(confidence, 2)
 
     breakdown = {}
-    for name, score_key, level_key in agent_fields:
-        breakdown[name] = {"score": inputs.get(score_key, 0), "level": inputs.get(level_key, "UNKNOWN")}
+    for index, (name, _, _) in enumerate(agent_fields):
+        breakdown[name] = {"score": scores[index], "level": levels[index]}
 
-    evidence.append({"key": "Overall Risk Score", "value": str(overall)})
+    if not missing:
+        evidence.append({"key": "Overall Risk Score", "value": str(overall)})
     evidence.append({"key": "Overall Risk Level", "value": level})
-    findings.append(f"Overall risk assessment: {level} ({overall}/100)")
+    findings.append("Overall risk could not be assessed" if missing else f"Overall risk assessment: {level} ({overall}/100)")
 
     return {
         "overall_risk_score": overall,
@@ -71,5 +84,5 @@ def aggregate_risk(inputs: dict) -> dict:
         "breakdown": breakdown,
         "findings": findings,
         "evidence": evidence,
-        "summary": f"Overall risk: {level} ({overall}/100). Recommendation: {rec}. {override}",
+        "summary": f"{findings[-1]}. Recommendation: {rec}. {override}",
     }

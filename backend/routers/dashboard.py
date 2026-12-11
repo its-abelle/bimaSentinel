@@ -1,14 +1,21 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import get_db
 from backend.db.models import Claim
 from backend.schemas.claim import ClaimListSummary, DecisionCreate
+from backend.services.sms_service import notify_customer
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
+
+DECISION_SMS = {
+    "APPROVE": "Your claim has been approved.",
+    "REJECT": "Your claim has been rejected. Please contact your insurer for details.",
+    "CONDITIONAL": "Your claim has been approved subject to conditions. Please contact your insurer for details.",
+}
 
 
 @router.get("/claims", response_model=list[ClaimListSummary])
@@ -21,24 +28,34 @@ async def dashboard_claims(db: AsyncSession = Depends(get_db)):
 async def make_decision(
     claim_id: str,
     body: DecisionCreate,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Claim).where(Claim.id == claim_id))
-    claim = result.scalar_one_or_none()
-    if not claim:
-        raise HTTPException(status_code=404, detail="Claim not found")
-    if claim.status != "completed":
+    message = f"BimaSentinel: {DECISION_SMS[body.decision]}"
+    result = await db.execute(
+        update(Claim)
+        .where(Claim.id == claim_id, Claim.status.in_(("completed", "decision_pending")))
+        .values(
+            human_decision=body.decision,
+            human_decision_notes=body.notes,
+            human_decision_at=datetime.now(UTC).replace(tzinfo=None),
+            sms_body=message,
+            status="finalized",
+        )
+        .returning(Claim.send_sms, Claim.customer_phone)
+    )
+    notification = result.one_or_none()
+    if notification is None:
+        existing = await db.get(Claim, claim_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Claim not found")
+        if existing.status == "finalized" and existing.human_decision == body.decision and existing.human_decision_notes == body.notes:
+            return {"claim_id": claim_id, "status": "finalized", "decision": body.decision}
         raise HTTPException(status_code=409, detail="Claim must be in 'completed' status to decide")
 
-    claim.human_decision = body.decision
-    claim.human_decision_notes = body.notes
-    claim.human_decision_at = datetime.utcnow()
-    claim.status = "finalized"
     await db.commit()
 
-    # Dispatch SMS after human decision
-    if claim.send_sms and claim.sms_body and claim.customer_phone:
-        from backend.services.sms_service import dispatch_sms
-        await dispatch_sms(phone=claim.customer_phone, message=claim.sms_body)
+    if notification.send_sms and notification.customer_phone:
+        background_tasks.add_task(notify_customer, notification.customer_phone, message)
 
     return {"claim_id": claim_id, "status": "finalized", "decision": body.decision}

@@ -10,6 +10,7 @@ from backend.db.database import Base
 CLAIM_STATUS = Enum(
     "pending",
     "investigating",
+    "failed",
     "completed",
     "decision_pending",
     "finalized",

@@ -5,7 +5,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
-from graph.llm import llm, GOOGLE_MODELS, GROQ_MODELS
+from graph.llm import llm, model_fallbacks
 from graph.communication.state import CommunicationOutputState
 from graph.communication.tools import generate_email, generate_sms
 from graph.communication.risk import build_communication_plan
@@ -99,7 +99,7 @@ def initialize(state: CustomerCommunicationState) -> dict:
 
 def agent(state: CustomerCommunicationState) -> dict:
     response = ""
-    for provider, models in [("gemini", GOOGLE_MODELS), ("groq", GROQ_MODELS)]:
+    for provider, models in model_fallbacks("gemini"):
         for model in models:
             try:
                 _llm = llm(provider, model=model).bind_tools(_communication_tools)
@@ -166,7 +166,7 @@ def parse_output(state: CustomerCommunicationState) -> dict:
     summary_prompt = "\n".join(lines)
 
     summary_text = ""
-    for provider, models in [("groq", GROQ_MODELS), ("gemini", GOOGLE_MODELS)]:
+    for provider, models in model_fallbacks("groq"):
         for model in models:
             try:
                 _llm = llm(provider, model=model)

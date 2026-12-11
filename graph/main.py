@@ -1,17 +1,7 @@
 """BimaSentinel Main Orchestrator.
 
-Topology:
-  START ─┬─ run_vehicle         ─┐
-          ├─ run_policy          ─┤
-          ├─ run_customer        ─┤
-          ├─ run_document        ─┤──→ run_risk_assessment → run_recommendation → run_communication → END
-          ├─ run_police          ─┤
-          ├─ run_damage          ─┤
-          └─ run_fraud           ─┘
-
-All 7 domain sub-graphs run in parallel (fan-out). Each returns domain-specific
-risk scores + accumulated findings/evidence. The aggregator waits for all 7
-(fan-in), then recommendation and communication run sequentially.
+Independent checks begin together. Damage and fraud wait for the vehicle
+valuation. Risk assessment waits for all seven checks before recommendation.
 """
 
 import json
@@ -353,19 +343,21 @@ builder.add_node("run_risk_assessment", run_risk_assessment)
 builder.add_node("run_recommendation", run_recommendation)
 builder.add_node("run_communication", run_communication)
 
-# Fan-out: all 7 domain agents run in parallel
+# Launch independent checks, then run the checks that use vehicle valuation.
 builder.add_edge(START, "run_vehicle")
 builder.add_edge(START, "run_policy")
 builder.add_edge(START, "run_customer")
 builder.add_edge(START, "run_document")
 builder.add_edge(START, "run_police")
-builder.add_edge(START, "run_damage")
-builder.add_edge(START, "run_fraud")
+builder.add_edge("run_vehicle", "run_damage")
+builder.add_edge("run_vehicle", "run_fraud")
 
-# Fan-in: aggregator waits for all domain agents
-for domain in ("run_vehicle", "run_policy", "run_customer", "run_document",
-               "run_police", "run_damage", "run_fraud"):
-    builder.add_edge(domain, "run_risk_assessment")
+# Wait for results from both stages before scoring.
+builder.add_edge(
+    ["run_vehicle", "run_policy", "run_customer", "run_document",
+     "run_police", "run_damage", "run_fraud"],
+    "run_risk_assessment",
+)
 
 # Sequential tail
 builder.add_edge("run_risk_assessment", "run_recommendation")

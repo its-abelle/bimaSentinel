@@ -12,7 +12,7 @@ class ClaimCreate(BaseModel):
     police_report_number: str = ""
     incident_date: str = ""
     damage_description: str = ""
-    claim_amount: float = 0.0
+    claim_amount: float = Field(default=0.0, ge=0, allow_inf_nan=False)
     customer_name: str = ""
     customer_email: str = ""
     customer_phone: str = ""
@@ -25,6 +25,8 @@ class ClaimResponse(BaseModel):
     customer_id: str
     policy_number: str
     incident_date: str
+    police_report_number: str
+    damage_description: str
     claim_amount: float
     customer_name: str
     customer_email: str
@@ -35,6 +37,8 @@ class ClaimResponse(BaseModel):
     final_recommendation: str
     recommendation_category: str
     rationale: str
+    conditions: list[str]
+    actions: list[str]
     settlement_amount: float
     breakdown: dict[str, Any]
     findings: list[str]
@@ -42,6 +46,7 @@ class ClaimResponse(BaseModel):
 
     human_decision: str | None
     human_decision_notes: str
+    human_decision_at: datetime | None
 
     created_at: str
     updated_at: str
@@ -69,6 +74,7 @@ class ClaimListSummary(BaseModel):
     customer_name: str
     vehicle_registration: str
     overall_risk_level: str
+    overall_risk_score: int
     final_recommendation: str
     recommendation_category: str
     settlement_amount: float

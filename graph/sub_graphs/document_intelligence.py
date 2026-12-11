@@ -5,7 +5,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
-from graph.llm import llm, GOOGLE_MODELS, GROQ_MODELS
+from graph.llm import llm, model_fallbacks
 from graph.document.state import DocumentOutputState
 from graph.document.tools import (
     validate_document_format,
@@ -111,8 +111,8 @@ def initialize(state: DocumentIntelligenceState) -> dict:
     image_paths = state.get("uploaded_document_paths", [])
     image_types = state.get("uploaded_document_types", [])
     vision_note = ""
-    if image_paths:
-        pairs = ", ".join(f"{t}: {p}" for t, p in zip(image_types, image_paths))
+    pairs = ", ".join(f"{kind}: {path}" for kind, path in zip(image_types, image_paths) if kind != "damage_photo")
+    if pairs:
         vision_note = f"\n\nUploaded document images available for vision analysis:\n{pairs}\nCall `analyze_document_image` for each image path."
 
     instruction = (
@@ -139,7 +139,7 @@ def agent(state: DocumentIntelligenceState) -> dict:
     """Call the LLM with the current messages and return its response."""
 
     response = ""
-    for provider, models in [("gemini", GOOGLE_MODELS), ("groq", GROQ_MODELS)]:
+    for provider, models in model_fallbacks("gemini"):
         for model in models:
             try:
                 _llm = llm(provider, model=model).bind_tools(_document_tools)
@@ -365,7 +365,7 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
     summary_prompt = "\n".join(lines)
 
     summary_text = ""
-    for provider, models in [("groq", GROQ_MODELS), ("gemini", GOOGLE_MODELS)]:
+    for provider, models in model_fallbacks("groq"):
         for model in models:
             try:
                 _llm = llm(provider, model=model)

@@ -1,27 +1,27 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import get_db
 from backend.db.models import Claim
 from backend.schemas.claim import ClaimCreate, ClaimResponse
+from backend.services.sms_service import notify_customer
 
 router = APIRouter(prefix="/api/claims", tags=["claims"])
 
 
 @router.post("", response_model=ClaimResponse, status_code=201)
-async def create_claim(body: ClaimCreate, db: AsyncSession = Depends(get_db)):
+async def create_claim(body: ClaimCreate, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)):
     claim = Claim(**body.model_dump())
     db.add(claim)
     await db.commit()
     await db.refresh(claim)
 
-    # Dispatch SMS — claim submission notification
     if claim.customer_phone:
-        from backend.services.sms_service import dispatch_sms
-        await dispatch_sms(
-            phone=claim.customer_phone,
-            message="BimaSentinel: Thank you for submitting your claim. It is now under review. We will update you once a decision has been made.",
+        background_tasks.add_task(
+            notify_customer,
+            claim.customer_phone,
+            "BimaSentinel: We received your claim. We will update you once a decision has been made.",
         )
 
     return claim

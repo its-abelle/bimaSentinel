@@ -55,8 +55,11 @@ export function uploadDocument(claimId: string, file: File, docType: string): Pr
   return fetch(`${BASE}/claims/${claimId}/documents`, {
     method: "POST",
     body: form,
-  }).then((r) => {
-    if (!r.ok) throw new Error(`Upload failed: ${r.statusText}`)
+  }).then(async (r) => {
+    if (!r.ok) {
+      const error = await r.json().catch(() => null)
+      throw new Error(typeof error?.detail === "string" ? error.detail : `Upload failed (${r.status}).`)
+    }
     return r.json()
   })
 }

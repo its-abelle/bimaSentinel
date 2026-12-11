@@ -1,92 +1,49 @@
 import type { ClaimSummary } from "@/types/claim"
-import { useNavigate } from "react-router-dom"
-import { cn } from "@/lib/utils"
+import { Link } from "react-router-dom"
+import { ArrowUpRight } from "lucide-react"
+import { claimDate, decisionLabels, recommendationLabels, statusLabels } from "@/lib/claimLabels"
 import RiskBadge from "./RiskBadge"
-import { SearchX } from "lucide-react"
 
-interface ClaimsTableProps {
-  claims: ClaimSummary[]
-}
-
-const statusColors: Record<string, string> = {
-  pending: "bg-border/40 text-muted",
-  investigating: "bg-amber-50 text-accent",
-  completed: "bg-positive/10 text-positive",
-  finalized: "bg-primary/10 text-primary",
-}
-
-export default function ClaimsTable({ claims }: ClaimsTableProps) {
-  const navigate = useNavigate()
-
-  if (claims.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center py-16 text-muted">
-        <SearchX size={40} className="mb-3 opacity-40" />
-        <p className="font-display text-lg">No claims yet</p>
-        <p className="text-sm">Submit a claim to get started</p>
-      </div>
-    )
-  }
-
+export default function ClaimsTable({ claims }: { claims: ClaimSummary[] }) {
   return (
-    <div className="overflow-x-auto rounded-lg border border-border bg-surface">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b border-border bg-[#F8F7F4] text-left text-xs font-medium uppercase tracking-wider text-muted">
-            <th className="px-4 py-3">Vehicle</th>
-            <th className="px-4 py-3">Customer</th>
-            <th className="px-4 py-3">Risk</th>
-            <th className="px-4 py-3">Status</th>
-            <th className="px-4 py-3">Recommendation</th>
-            <th className="px-4 py-3">Decision</th>
-            <th className="px-4 py-3">Date</th>
-            <th className="px-4 py-3" />
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[690px] text-left text-sm">
+        <thead className="bg-background text-xs font-semibold text-text-secondary">
+          <tr>
+            <th scope="col" className="px-5 py-3.5">Vehicle / Claimant</th>
+            <th scope="col" className="px-4 py-3.5">Workflow</th>
+            <th scope="col" className="px-4 py-3.5">Risk</th>
+            <th scope="col" className="px-4 py-3.5">Recommendation / Decision</th>
+            <th scope="col" className="px-4 py-3.5">Received</th>
+            <th scope="col" className="pr-5"><span className="sr-only">Open claim</span></th>
           </tr>
         </thead>
-        <tbody>
-          {claims.map((c) => (
-            <tr
-              key={c.id}
-              className="cursor-pointer border-b border-border/50 transition-colors last:border-0 hover:bg-[#F8F7F4]/50"
-              onClick={() => navigate(`/claims/${c.id}`)}
-            >
-              <td className="px-4 py-3 font-medium">{c.vehicle_registration}</td>
-              <td className="px-4 py-3 text-text-secondary">{c.customer_name}</td>
-              <td className="px-4 py-3">
-                <RiskBadge level={c.overall_risk_level} score={0} />
-              </td>
-              <td className="px-4 py-3">
-                <span
-                  className={cn(
-                    "rounded-full px-2.5 py-0.5 text-[11px] font-medium capitalize",
-                    statusColors[c.status] || "bg-border/40 text-muted",
-                  )}
-                >
-                  {c.status}
+        <tbody className="divide-y divide-border">
+          {claims.map((claim) => (
+            <tr key={claim.id} className="transition-colors hover:bg-background/60">
+              <th scope="row" className="px-5 py-4">
+                <div className="font-mono text-sm font-semibold text-text">{claim.vehicle_registration}</div>
+                <div className="mt-1 font-normal text-text-secondary">{claim.customer_name || "Unnamed claimant"}</div>
+              </th>
+              <td className="px-4 py-4">
+                <span className={claim.status === "failed" ? "font-medium text-negative" : "text-text-secondary"}>
+                  {statusLabels[claim.status] || claim.status}
                 </span>
               </td>
-              <td className="px-4 py-3 font-medium">{c.final_recommendation || "—"}</td>
-              <td className="px-4 py-3">
-                {c.human_decision ? (
-                  <span
-                    className={cn(
-                      "rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase",
-                      c.human_decision === "APPROVE" && "bg-positive/10 text-positive",
-                      c.human_decision === "REJECT" && "bg-negative/10 text-negative",
-                      c.human_decision === "CONDITIONAL" && "bg-warning/10 text-warning",
-                    )}
-                  >
-                    {c.human_decision}
-                  </span>
-                ) : (
-                  <span className="text-muted">—</span>
-                )}
+              <td className="px-4 py-4">
+                {claim.overall_risk_level && ["completed", "decision_pending", "finalized"].includes(claim.status)
+                  ? <RiskBadge level={claim.overall_risk_level} score={claim.overall_risk_score} />
+                  : <span className="text-muted">—</span>}
               </td>
-              <td className="px-4 py-3 text-xs text-muted">
-                {c.created_at ? new Date(c.created_at).toLocaleDateString() : "—"}
+              <td className="px-4 py-4">
+                {(claim.human_decision ? decisionLabels[claim.human_decision] : recommendationLabels[claim.final_recommendation]) || "—"}
               </td>
-              <td className="px-4 py-3 text-right text-accent hover:text-accent/70">
-                View →
+              <td className="whitespace-nowrap px-4 py-4 text-xs text-text-secondary">{claimDate(claim.created_at)}</td>
+              <td className="py-4 pr-5 text-right">
+                <Link to={`/claims/${claim.id}`} aria-label={`Open claim for ${claim.vehicle_registration}`}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-sm font-semibold text-primary-light hover:bg-background">
+                  Open <ArrowUpRight size={14} aria-hidden="true" />
+                </Link>
               </td>
             </tr>
           ))}

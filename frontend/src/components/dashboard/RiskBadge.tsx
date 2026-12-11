@@ -29,7 +29,7 @@ export default function RiskBadge({ level, score }: RiskBadgeProps) {
           level === "CRITICAL" && "bg-negative",
         )}
       />
-      {level} • {score}
+      {colors[level] ? <>{level} · {score}</> : "Unrated"}
     </span>
   )
 }

@@ -60,6 +60,8 @@ expected_edges = [
     ("run_recommendation", "run_communication"),
     ("run_risk_assessment", "run_recommendation"),
     ("run_vehicle", "run_risk_assessment"),
+    ("run_vehicle", "run_damage"),
+    ("run_vehicle", "run_fraud"),
     ("run_communication", "__end__"),
 ]
 
@@ -71,9 +73,11 @@ actual_pairs = set((s, d) for s, d in edges)
 assert edge_pairs.issubset(actual_pairs), f"Missing edges: {edge_pairs - actual_pairs}"
 print(f"✅ All {len(expected_edges)} pipeline edges present")
 
-# Verify fan-out from START to all 7 domain nodes
+# Verify which checks can start without vehicle valuation.
 start_edges = [(s, d) for s, d in edges if s == "__start__"]
-assert len(start_edges) == 7, f"Expected 7 fan-out edges from START, got {len(start_edges)}"
+assert {target for _, target in start_edges} == {
+    "run_vehicle", "run_policy", "run_customer", "run_document", "run_police",
+}
 print(f"✅ Fan-out: START → {len(start_edges)} domain nodes in parallel")
 
 # Verify fan-in to risk_assessment from all 7 domain nodes
@@ -152,6 +156,12 @@ assert r["overall_risk_score"] > 0
 rec = r["recommendation"]
 assert rec in ("PASS", "WARNING", "FAIL"), f"Unexpected recommendation: {rec}"
 print(f"✅ Mixed scores → overall={r['overall_risk_level']} ({r['overall_risk_score']}/100), rec={rec}")
+
+incomplete = compiled_risk_assessment.invoke({"vehicle_risk_score": 0, "vehicle_risk_level": "LOW"})
+assert incomplete["overall_risk_level"] == "UNKNOWN"
+assert incomplete["breakdown"]["document"]["level"] == "UNKNOWN"
+assert compiled_recommendation.invoke(incomplete)["final_recommendation"] == "MANUAL_REVIEW"
+print("✅ Missing check results → unrated, manual review")
 print()
 
 # =========================================================================
@@ -274,7 +284,7 @@ print()
 print("Verified:")
 print("  • 11 graphs imported & compiled")
 print(f"  • {len(expected_nodes)} main graph nodes present")
-print(f"  • Fan-out: 7 parallel domain nodes from START")
+print(f"  • Fan-out: 5 independent checks, with damage and fraud after vehicle")
 print(f"  • Fan-in: all 7 → risk_assessment")
 print("  • Sequential pipeline: risk → recommendation → communication")
 print("  • Risk assessment: aggregation rules (LOW/MEDIUM/HIGH/CRITICAL)")

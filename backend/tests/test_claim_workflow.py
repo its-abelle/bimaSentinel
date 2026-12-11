@@ -1,0 +1,170 @@
+import asyncio
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
+
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from backend.config import settings
+from backend.db.database import Base
+from backend.db.models import Claim
+from backend.main import app
+from backend.routers import documents, investigation
+from backend.services import agent_service, sms_service
+
+
+class ControlledGraph:
+    def __init__(self):
+        self.calls = []
+        self.release = asyncio.Event()
+        self.fail = False
+
+    async def astream_events(self, state, **options):
+        self.calls.append(state)
+        yield {"event": "on_chain_start", "name": "LangGraph", "run_id": "root", "parent_ids": []}
+        await self.release.wait()
+        if self.fail:
+            raise RuntimeError("Synthetic investigation error")
+        yield {
+            "event": "on_chain_end",
+            "name": "LangGraph",
+            "run_id": "root",
+            "parent_ids": [],
+            "data": {"output": {
+                "overall_risk_level": "LOW",
+                "overall_risk_score": 7,
+                "final_recommendation": "AUTO_APPROVE",
+                "send_sms": True,
+                "sms_body": "Draft approval",
+            }},
+        }
+
+
+class ClaimWorkflowTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        temporary_path = Path(temporary.name)
+        engine = create_async_engine(f"sqlite+aiosqlite:///{temporary_path / 'claims.db'}")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        self.sessions = async_sessionmaker(engine, expire_on_commit=False)
+        self.graph = ControlledGraph()
+        self.dispatch = AsyncMock(return_value={"success": True})
+
+        async def database():
+            async with self.sessions() as session:
+                yield session
+
+        override = patch.dict(app.dependency_overrides, {investigation.get_db: database})
+        patches = ExitStack()
+        self.addCleanup(patches.close)
+        patches.enter_context(override)
+        patches.enter_context(patch.object(agent_service, "async_session", self.sessions))
+        patches.enter_context(patch.object(agent_service, "compiled_main", self.graph))
+        patches.enter_context(patch.object(investigation, "async_session", self.sessions))
+        patches.enter_context(patch.object(documents, "UPLOAD_DIR", temporary_path / "uploads"))
+        patches.enter_context(patch.object(sms_service, "dispatch_sms", self.dispatch))
+        patches.enter_context(patch.object(settings, "AT_API_KEY", "synthetic-test"))
+        self.addAsyncCleanup(agent_service.stop_active_runs)
+        self.client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+        self.addAsyncCleanup(self.client.aclose)
+
+    async def create_claim(self):
+        created = await self.client.post("/api/claims", json={
+            "vehicle_registration": "KAA 001A", "customer_id": "DEMO", "policy_number": "DEMO",
+            "customer_phone": "0700000000",
+        })
+        self.assertEqual(created.status_code, 201, created.text)
+        return created.json()["id"]
+
+    async def test_two_starts_and_two_streams_share_one_investigation(self):
+        claim_id = await self.create_claim()
+        path = f"/api/claims/{claim_id}"
+        idle = await self.client.get(f"{path}/stream")
+        self.assertIn('"event": "error"', idle.text)
+        self.assertEqual(self.graph.calls, [])
+
+        attachment = await self.client.post(
+            f"{path}/documents", data={"doc_type": "police_abstract"},
+            files={"file": ("report.pdf", b"%PDF-Synthetic", "application/pdf")},
+        )
+        self.assertEqual(attachment.status_code, 200, attachment.text)
+        self.assertEqual(attachment.json()["doc_type"], "police_abstract")
+
+        starts = await asyncio.gather(*(self.client.post(f"{path}/investigate") for _ in range(2)))
+        self.assertEqual([response.status_code for response in starts], [200, 200])
+        late_upload = await self.client.post(
+            f"{path}/documents", data={"doc_type": "other"}, files={"file": ("late.pdf", b"late")},
+        )
+        self.assertEqual(late_upload.status_code, 409, late_upload.text)
+
+        subscribe = agent_service.InvestigationRun.subscribe
+        subscribed = asyncio.Event()
+        subscribers = 0
+
+        async def track_subscription(run):
+            nonlocal subscribers
+            subscribers += 1
+            if subscribers == 2:
+                subscribed.set()
+            async for event in subscribe(run):
+                yield event
+
+        with patch.object(agent_service.InvestigationRun, "subscribe", track_subscription):
+            first_stream = asyncio.create_task(self.client.get(f"{path}/stream"))
+            second_stream = asyncio.create_task(self.client.get(f"{path}/stream"))
+            try:
+                await asyncio.wait_for(subscribed.wait(), timeout=5)
+            finally:
+                self.graph.release.set()
+                streams = await asyncio.gather(first_stream, second_stream)
+        self.assertTrue(all('"event": "status"' in stream.text for stream in streams))
+        self.assertTrue(all('"event": "complete"' in stream.text for stream in streams))
+        self.assertEqual(len(self.graph.calls), 1)
+        self.assertEqual(self.graph.calls[0]["uploaded_document_paths"], [])
+        self.assertEqual(self.graph.calls[0]["documents_submitted"], [{"doc_type": "Police Abstract"}])
+        self.assertEqual((await self.client.get(path)).json()["overall_risk_score"], 7)
+
+        replay = await self.client.post(f"{path}/investigate")
+        self.assertEqual(replay.json()["status"], "completed")
+        self.assertEqual(len(self.graph.calls), 1)
+
+        decision_path = f"/api/dashboard/claims/{claim_id}/decision"
+        decision = {"decision": "REJECT", "notes": "Reviewed the supporting evidence"}
+        for _ in range(2):
+            saved = await self.client.post(decision_path, json=decision)
+            self.assertEqual(saved.status_code, 200, saved.text)
+        conflict = await self.client.post(decision_path, json={"decision": "APPROVE"})
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(self.dispatch.await_count, 2)
+        self.assertIn("rejected", self.dispatch.await_args.args[1])
+        self.assertEqual((await self.client.get(path)).json()["human_decision"], "REJECT")
+
+    async def test_failed_and_interrupted_runs_can_be_retried(self):
+        claim_id = await self.create_claim()
+        path = f"/api/claims/{claim_id}"
+        self.graph.fail = True
+        with self.assertLogs(agent_service.logger, level="ERROR"):
+            await self.client.post(f"{path}/investigate")
+            task = agent_service.active_runs[claim_id].task
+            self.graph.release.set()
+            await task
+        self.assertEqual((await self.client.get(path)).json()["status"], "failed")
+
+        async with self.sessions() as session:
+            claim = await session.get(Claim, claim_id)
+            claim.status = "investigating"
+            await session.commit()
+        await agent_service.mark_interrupted_runs()
+        self.assertEqual((await self.client.get(path)).json()["status"], "failed")
+
+        self.graph.fail = False
+        retry = await self.client.post(f"{path}/investigate")
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertIn('"event": "complete"', (await self.client.get(f"{path}/stream")).text)
+        self.assertEqual(len(self.graph.calls), 2)

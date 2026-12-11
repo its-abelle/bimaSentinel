@@ -19,6 +19,8 @@ export interface ClaimResponse {
   customer_id: string
   policy_number: string
   incident_date: string
+  police_report_number: string
+  damage_description: string
   claim_amount: number
   customer_name: string
   customer_email: string
@@ -34,14 +36,9 @@ export interface ClaimResponse {
   evidence: Record<string, unknown>[]
   human_decision: string | null
   human_decision_notes: string
+  human_decision_at: string | null
   created_at: string
   updated_at: string
-  email_subject: string
-  email_body: string
-  sms_body: string
-  send_sms: boolean
-  send_email: boolean
-  channels: string[]
   conditions: string[]
   actions: string[]
 }
@@ -52,6 +49,7 @@ export interface ClaimSummary {
   customer_name: string
   vehicle_registration: string
   overall_risk_level: string
+  overall_risk_score: number
   final_recommendation: string
   recommendation_category: string
   settlement_amount: number
@@ -62,30 +60,6 @@ export interface ClaimSummary {
 export interface SSEEvent {
   event: string
   data: Record<string, unknown>
-}
-
-export interface NodeState {
-  name: string
-  status: "idle" | "running" | "complete"
-  score?: number
-  level?: string
-  toolCalls: ToolCall[]
-}
-
-export interface ToolCall {
-  tool: string
-  status: "running" | "complete"
-  input?: string
-  output?: string
-}
-
-export interface InvestigationState {
-  nodes: Record<string, NodeState>
-  activeToolCall: ToolCall | null
-  llmTokens: string
-  complete: boolean
-  error: string | null
-  recommendation: ClaimResponse | null
 }
 
 export interface CustomerInfo {

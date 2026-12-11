@@ -2,8 +2,8 @@ import { Link, useLocation } from "react-router-dom"
 import { Shield, FileText, LayoutDashboard } from "lucide-react"
 
 const navLinks = [
-  { to: "/", label: "Submit Claim", icon: FileText },
-  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { to: "/dashboard", label: "Claims queue", icon: LayoutDashboard },
+  { to: "/", label: "New claim", icon: FileText },
 ]
 
 export default function Header() {
@@ -11,29 +11,31 @@ export default function Header() {
 
   return (
     <header className="border-b border-border bg-surface">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6">
-        <Link to="/" className="flex items-center gap-2.5 no-underline">
-          <Shield size={24} className="text-primary" />
+      <div className="mx-auto flex min-h-16 max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-8">
+        <Link to="/dashboard" className="flex items-center gap-2.5 rounded no-underline">
+          <span className="rounded-lg bg-primary p-2 text-white"><Shield size={18} aria-hidden="true" /></span>
           <span className="font-display text-xl font-semibold text-primary tracking-tight">
             BimaSentinel
           </span>
         </Link>
 
-        <nav className="flex items-center gap-1">
+        <nav aria-label="Main navigation" className="flex items-center gap-1">
           {navLinks.map((link) => {
             const Icon = link.icon
-            const active = location.pathname === link.to
+            const current = location.pathname === link.to
+            const active = current || (link.to === "/dashboard" && location.pathname.startsWith("/claims/"))
             return (
               <Link
                 key={link.to}
                 to={link.to}
+                aria-current={current ? "page" : undefined}
                 className={`flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium no-underline transition-colors ${
                   active
-                    ? "bg-primary text-white"
+                    ? "bg-background text-primary-light"
                     : "text-text-secondary hover:bg-border/40 hover:text-text"
                 }`}
               >
-                <Icon size={16} />
+                <Icon size={16} aria-hidden="true" />
                 {link.label}
               </Link>
             )
