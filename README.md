@@ -11,6 +11,8 @@ BimaSentinel is an AI-assisted motor insurance claims investigation prototype fo
 
 The React, Vite, and Tailwind frontend talks to a FastAPI backend. LangGraph coordinates the investigation, and SQLite stores claim records and decisions. Registry lookups use bundled mock data. Use synthetic claims and attachments for local demonstrations.
 
+The [production-readiness review](docs/production-readiness.md) covers the agent audit, comparable claims systems, and the proposed insurer pilot.
+
 ## Run locally
 
 Use Python 3.12 or later, [uv](https://docs.astral.sh/uv/), and Node.js 20.19 or later in the 20.x series, or Node.js 22.12 or later.
@@ -54,3 +56,15 @@ npm --prefix frontend run build
 ```
 
 These checks run without live model or SMS credentials.
+
+## Explore the architecture
+
+- [Investigation workflow](docs/investigation-workflow.md) shows the execution order from the compiled LangGraph workflow.
+- [Graphify report](graphify-out/GRAPH_REPORT.md) and [interactive graph](graphify-out/graph.html) show code dependencies. Open the HTML file in a browser from your local clone.
+
+Refresh both maps after changing the workflow or its supporting code. The refresh reads project code and compiles the workflow without running an investigation.
+
+```bash
+bash scripts/update-architecture.sh
+GRAPHIFY_NO_AUTO_REFRESH=1 uv tool run --from graphifyy==0.9.129 graphify explain run_damage
+```

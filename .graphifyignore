@@ -1,0 +1,8 @@
+.agents/
+.codex/
+.aws/
+.env*
+uploads/
+graph/mock-data/
+graph/notebooks/
+BimaSentinel_Proposal_and_Defense_Brief.md
