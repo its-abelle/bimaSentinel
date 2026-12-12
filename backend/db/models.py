@@ -11,6 +11,7 @@ CLAIM_STATUS = Enum(
     "pending",
     "investigating",
     "failed",
+    "stopped",
     "completed",
     "decision_pending",
     "finalized",
@@ -23,6 +24,7 @@ class Claim(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     status = Column(CLAIM_STATUS, default="pending", nullable=False)
+    investigation_id = Column(String(36), nullable=True)
 
     # --- Input fields ---
     vehicle_registration = Column(String(20), nullable=False)

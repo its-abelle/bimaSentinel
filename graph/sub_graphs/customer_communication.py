@@ -5,12 +5,12 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
-from graph.llm import llm, model_fallbacks
+from graph.investigation_limits import should_run_tools
+from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.communication.state import CommunicationOutputState
 from graph.communication.tools import generate_email, generate_sms
 from graph.communication.risk import build_communication_plan
 
-from graph.logging import logger
 
 SYSTEM_PROMPT = """\
 You are a customer communication specialist for a motor insurance company.
@@ -98,27 +98,14 @@ def initialize(state: CustomerCommunicationState) -> dict:
 
 
 def agent(state: CustomerCommunicationState) -> dict:
-    response = ""
-    for provider, models in model_fallbacks("gemini"):
-        for model in models:
-            try:
-                _llm = llm(provider, model=model).bind_tools(_communication_tools)
-                response = _llm.invoke(state["messages"])
-                if response:
-                    break
-            except Exception as e:
-                logger.warning("Failed to invoke model %s/%s: %s", provider, model, e)
-        if response:
-            break
-
-    return {"messages": [response]}
+    response = invoke_with_fallback(
+        state["messages"], default_provider="gemini", tools=_communication_tools,
+    )
+    return {"messages": [response] if response is not None else []}
 
 
 def should_continue(state: CustomerCommunicationState) -> Literal["continue", "END"]:
-    last_msg = state["messages"][-1]
-    if hasattr(last_msg, "tool_calls") and last_msg.tool_calls:
-        return "continue"
-    return "END"
+    return "continue" if should_run_tools(state["messages"]) else "END"
 
 
 def _extract_tool_outputs(messages: list) -> dict:
@@ -165,19 +152,9 @@ def parse_output(state: CustomerCommunicationState) -> dict:
 
     summary_prompt = "\n".join(lines)
 
-    summary_text = ""
-    for provider, models in model_fallbacks("groq"):
-        for model in models:
-            try:
-                _llm = llm(provider, model=model)
-                result = _llm.invoke([SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=summary_prompt)])
-                summary_text = result.content
-                if summary_text and summary_text.strip():
-                    break
-            except Exception as e:
-                logger.warning("Failed to write summary with model %s/%s: %s", provider, model, e)
-        if summary_text and summary_text.strip():
-            break
+    summary_text = summarize_with_fallback(
+        [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=summary_prompt)],
+    )
 
     if not summary_text or not summary_text.strip():
         summary_text = f"Communication generated for claim {state.get('claim_id', 'N/A')} via {', '.join(plan['channels'])}."

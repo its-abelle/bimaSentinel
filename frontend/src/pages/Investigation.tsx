@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { Link, useParams } from "react-router-dom"
-import { ArrowLeft, ArrowUpRight, Check, Circle, FileText, Loader2, Play } from "lucide-react"
-import { getClaim, getInvestigationStreamUrl, listDocuments, startInvestigation, uploadDocument } from "@/lib/api"
+import { ArrowLeft, ArrowUpRight, Check, Circle, FileText, Loader2, Play, Square } from "lucide-react"
+import { getClaim, getInvestigationStreamUrl, listDocuments, startInvestigation, stopInvestigation, uploadDocument } from "@/lib/api"
 import { claimDate, documentLabels, domainLabels, statusLabels } from "@/lib/claimLabels"
 import { useSSE } from "@/hooks/useSSE"
 import type { ClaimResponse } from "@/types/claim"
@@ -22,10 +22,11 @@ function ClaimWorkspace({ id }: { id: string }) {
   const [documentError, setDocumentError] = useState("")
   const [error, setError] = useState("")
   const [starting, setStarting] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const [attachments, setAttachments] = useState<ClaimAttachment[]>([])
   const [connection, setConnection] = useState(0)
   const streaming = claim?.status === "investigating"
-  const { nodes, outcome } = useSSE(streaming ? getInvestigationStreamUrl(id) : null, connection)
+  const { nodes, outcome, stopMessage } = useSSE(streaming ? getInvestigationStreamUrl(id) : null, connection)
 
   const refreshClaim = useCallback(async () => {
     try {
@@ -66,7 +67,21 @@ function ClaimWorkspace({ id }: { id: string }) {
     }
   }
 
+  async function stop() {
+    setStopping(true)
+    setError("")
+    try {
+      const { status } = await stopInvestigation(id)
+      setClaim((current) => current ? { ...current, status } : current)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not stop the investigation.")
+    } finally {
+      setStopping(false)
+    }
+  }
+
   const reviewable = claim && ["completed", "decision_pending", "finalized"].includes(claim.status)
+  const canStart = claim && ["pending", "failed", "stopped"].includes(claim.status)
 
   return (
     <section>
@@ -105,16 +120,17 @@ function ClaimWorkspace({ id }: { id: string }) {
 
           <div className="mt-6 grid items-start gap-6 lg:grid-cols-[1.45fr_1fr]">
             <div className="space-y-6">
-              {(claim.status === "pending" || claim.status === "failed") && (
+              {canStart && (
                 <section className="rounded-xl border border-border bg-surface p-5">
-                  <h2 className="text-xl font-semibold">{claim.status === "failed" ? "Investigation interrupted" : "Ready to investigate"}</h2>
+                  <h2 className="text-xl font-semibold">{claim.status === "pending" ? "Ready to investigate" : statusLabels[claim.status]}</h2>
+                  {claim.status === "stopped" && stopMessage && <p role="status" className="mt-2 text-sm text-text-secondary">{stopMessage}</p>}
                   <p className="mt-2 text-sm text-text-secondary">
-                    {claim.status === "failed" ? "The saved claim and its attachments are available for another attempt." : "Review the attachments below before starting the investigation."}
+                    {claim.status === "pending" ? "Review the attachments below before starting the investigation." : "The saved claim and its attachments are available for another attempt."}
                   </p>
                   <button type="button" onClick={start} disabled={starting || attachments.some((file) => !file.type)}
                     className="mt-4 inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-white hover:bg-primary-light disabled:opacity-50">
                     {starting ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}
-                    {starting ? "Starting…" : claim.status === "failed" ? "Retry investigation" : "Start investigation"}
+                    {starting ? "Starting…" : claim.status === "pending" ? "Start investigation" : "Retry investigation"}
                   </button>
                   {attachments.some((file) => !file.type) && <p className="mt-3 text-sm text-text-secondary">Select a type for every attachment to continue.</p>}
                 </section>
@@ -122,8 +138,15 @@ function ClaimWorkspace({ id }: { id: string }) {
 
               {streaming && (
                 <section className="rounded-xl border border-border bg-surface p-5" aria-labelledby="progress-heading">
-                  <h2 id="progress-heading" className="text-xl font-semibold">Investigation progress</h2>
-                  {outcome && (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 id="progress-heading" className="text-xl font-semibold">Investigation progress</h2>
+                    <button type="button" onClick={stop} disabled={stopping}
+                      className="inline-flex items-center gap-2 rounded-md border border-negative/35 px-3 py-2 text-sm font-semibold text-negative hover:bg-negative/5 disabled:opacity-50">
+                      {stopping ? <Loader2 size={15} className="animate-spin" /> : <Square size={14} aria-hidden="true" />}
+                      {stopping ? "Stopping…" : "Stop investigation"}
+                    </button>
+                  </div>
+                  {outcome === "disconnected" && (
                     <p role="status" className="mt-3 text-sm text-text-secondary">
                       Progress updates were interrupted. <button type="button" className="font-semibold text-primary-light underline" onClick={() => setConnection((n) => n + 1)}>Reconnect</button>
                     </p>
@@ -206,7 +229,7 @@ function ClaimWorkspace({ id }: { id: string }) {
                       ))}
                     </ul>
                   ) : <p className="mt-2 text-sm text-text-secondary">No attachments were uploaded.</p>}
-                  {(claim.status === "pending" || claim.status === "failed") && (
+                  {canStart && (
                     <div className="mt-4"><ImageUpload files={attachments} onChange={setAttachments} disabled={starting} /></div>
                   )}
                 </div>

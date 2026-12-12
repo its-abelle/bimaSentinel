@@ -16,6 +16,7 @@ from backend.db.models import Claim
 from backend.main import app
 from backend.routers import documents, investigation
 from backend.services import agent_service, sms_service
+from graph.investigation_limits import reserve_model_attempt
 
 
 class ControlledGraph:
@@ -23,11 +24,15 @@ class ControlledGraph:
         self.calls = []
         self.release = asyncio.Event()
         self.fail = False
+        self.reserve_before_finish = False
 
     async def astream_events(self, state, **options):
         self.calls.append(state)
         yield {"event": "on_chain_start", "name": "LangGraph", "run_id": "root", "parent_ids": []}
         await self.release.wait()
+        if self.reserve_before_finish:
+            reserve_model_attempt()
+            reserve_model_attempt()
         if self.fail:
             raise RuntimeError("Synthetic investigation error")
         yield {
@@ -172,10 +177,60 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         self.assertIn('"event": "complete"', (await self.client.get(f"{path}/stream")).text)
         self.assertEqual(len(self.graph.calls), 2)
 
+    async def test_stop_cancels_the_run_and_claim_can_be_retried(self):
+        claim_id = await self.create_claim()
+        path = f"/api/claims/{claim_id}"
+        self.assertEqual((await self.client.post(f"{path}/investigate")).status_code, 200)
+        first_run = agent_service.active_runs[claim_id]
+
+        subscribe = first_run.subscribe
+        subscribed = asyncio.Event()
+
+        async def track_subscription():
+            subscribed.set()
+            async for event in subscribe():
+                yield event
+
+        with patch.object(first_run, "subscribe", track_subscription):
+            stream = asyncio.create_task(self.client.get(f"{path}/stream"))
+            try:
+                await asyncio.wait_for(subscribed.wait(), timeout=5)
+                for _ in range(2):
+                    stopped = await self.client.post(f"{path}/investigate/stop")
+                    self.assertEqual(stopped.status_code, 200, stopped.text)
+                    self.assertEqual(stopped.json()["status"], "stopped")
+                self.assertIn('"event": "stopped"', (await asyncio.wait_for(stream, timeout=5)).text)
+            finally:
+                stream.cancel()
+                await asyncio.gather(stream, return_exceptions=True)
+
+        self.assertTrue(first_run.budget.cancelled.is_set())
+        self.assertEqual((await self.client.get(path)).json()["status"], "stopped")
+        self.assertIn('"event": "stopped"', (await self.client.get(f"{path}/stream")).text)
+        self.assertEqual((await self.client.post(f"{path}/investigate")).status_code, 200)
+        self.assertNotEqual(agent_service.active_runs[claim_id].id, first_run.id)
+        self.graph.release.set()
+        self.assertIn('"event": "complete"', (await self.client.get(f"{path}/stream")).text)
+        self.assertEqual((await self.client.post(f"{path}/investigate/stop")).status_code, 409)
+
+    async def test_request_limit_stops_the_investigation(self):
+        claim_id = await self.create_claim()
+        path = f"/api/claims/{claim_id}"
+        self.graph.reserve_before_finish = True
+        with patch.dict("os.environ", {"BIMA_MAX_MODEL_ATTEMPTS": "1"}):
+            await self.client.post(f"{path}/investigate")
+            run = agent_service.active_runs[claim_id]
+            self.graph.release.set()
+            await run.task
+        self.assertEqual(run.budget.attempts, 1)
+        self.assertEqual((await self.client.get(path)).json()["status"], "stopped")
+        self.assertTrue(any("model request limit" in event for event in run.events))
+
     async def test_startup_upgrades_older_claims_database(self):
         claim_id = await self.create_claim()
         async with self.engine.begin() as connection:
             await connection.execute(text("ALTER TABLE claims DROP COLUMN document_id_number"))
+            await connection.execute(text("ALTER TABLE claims DROP COLUMN investigation_id"))
 
         with patch.object(database_module, "engine", self.engine):
             await database_module.init_db()
@@ -185,3 +240,4 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
             claim = await session.get(Claim, claim_id)
             self.assertEqual(claim.vehicle_registration, "KAA 001A")
             self.assertEqual(claim.document_id_number, "")
+            self.assertIsNone(claim.investigation_id)

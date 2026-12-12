@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
@@ -5,7 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import async_session, get_db
 from backend.db.models import Claim, Document
-from backend.services.agent_service import launch_investigation, stream_claim_status
+from backend.services.agent_service import (
+    active_runs,
+    cancel_investigation,
+    finish_investigation,
+    launch_investigation,
+    register_investigation,
+    stream_claim_status,
+)
 
 router = APIRouter(prefix="/api/claims", tags=["investigation"])
 
@@ -19,10 +28,11 @@ DOCUMENT_NAMES = {
 
 @router.post("/{claim_id}/investigate")
 async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db)):
+    investigation_id = str(uuid4())
     updated = await db.execute(
         update(Claim)
-        .where(Claim.id == claim_id, Claim.status.in_(("pending", "failed")))
-        .values(status="investigating")
+        .where(Claim.id == claim_id, Claim.status.in_(("pending", "failed", "stopped")))
+        .values(status="investigating", investigation_id=investigation_id)
         .returning(Claim)
     )
     claim = updated.scalar_one_or_none()
@@ -54,6 +64,7 @@ async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db))
 
     claim_dict = {
         "id": claim.id,
+        "investigation_id": investigation_id,
         "vehicle_registration": claim.vehicle_registration,
         "customer_id": claim.customer_id,
         "policy_number": claim.policy_number,
@@ -68,20 +79,49 @@ async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db))
         "uploaded_document_paths": [document.stored_path for document in image_docs],
         "uploaded_document_types": [document.doc_type for document in image_docs],
     }
-    await db.commit()
-    launch_investigation(claim_dict)
+    run = register_investigation(claim_id, investigation_id)
+    try:
+        await db.commit()
+    except BaseException:
+        finish_investigation(claim_id, run)
+        raise
+    launch_investigation(claim_dict, run)
     return {"claim_id": claim_id, "status": "investigating"}
+
+
+@router.post("/{claim_id}/investigate/stop")
+async def stop_investigation(claim_id: str, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(
+        update(Claim)
+        .where(Claim.id == claim_id, Claim.status == "investigating")
+        .values(status="stopped")
+        .returning(Claim.investigation_id)
+    )
+    updated = result.one_or_none()
+    if updated is None:
+        status = await db.scalar(select(Claim.status).where(Claim.id == claim_id))
+        if status is None:
+            raise HTTPException(status_code=404, detail="Claim not found")
+        if status != "stopped":
+            raise HTTPException(status_code=409, detail="This claim has no running investigation")
+    else:
+        run = active_runs.get(claim_id)
+        await db.commit()
+        if run is not None and run.id == updated.investigation_id:
+            cancel_investigation(claim_id, run)
+    return {"claim_id": claim_id, "status": "stopped"}
 
 
 @router.get("/{claim_id}/stream")
 async def stream_investigation(claim_id: str):
     async with async_session() as session:
-        status = await session.scalar(select(Claim.status).where(Claim.id == claim_id))
-    if status is None:
+        result = await session.execute(select(Claim.status, Claim.investigation_id).where(Claim.id == claim_id))
+        claim = result.one_or_none()
+    if claim is None:
         raise HTTPException(status_code=404, detail="Claim not found")
 
     return StreamingResponse(
-        stream_claim_status(claim_id, status),
+        stream_claim_status(claim_id, claim.status, claim.investigation_id),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

@@ -5,7 +5,8 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
-from graph.llm import llm, model_fallbacks
+from graph.investigation_limits import should_run_tools
+from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.fraud.state import FraudOutputState
 from graph.fraud.tools import (
     check_entity_blacklist,
@@ -16,7 +17,6 @@ from graph.fraud.tools import (
 )
 from graph.fraud.risk import compute_risk_score, compute_confidence, build_findings_and_evidence
 
-from graph.logging import logger
 
 # ---------------------------------------------------------------------------
 # Prompt
@@ -115,21 +115,10 @@ def initialize(state: FraudInvestigationState) -> dict:
 def agent(state: FraudInvestigationState) -> dict:
     """Call the LLM with the current messages and return its response."""
 
-    response = ""
-    for provider, models in model_fallbacks("gemini"):
-        for model in models:
-            try:
-                _llm = llm(provider, model=model).bind_tools(_fraud_tools)
-                response = _llm.invoke(state["messages"])
-                if response:
-                    break
-            except Exception as e:
-                logger.warning("Failed to invoke agent with model %s/%s: %s", provider, model, e)
-
-        if response:
-            break
-
-    return {"messages": [response]}
+    response = invoke_with_fallback(
+        state["messages"], default_provider="gemini", tools=_fraud_tools,
+    )
+    return {"messages": [response] if response is not None else []}
 
 
 # ---------------------------------------------------------------------------
@@ -137,11 +126,8 @@ def agent(state: FraudInvestigationState) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def should_continue(state: FraudInvestigationState) -> Literal["tools", "parse_output"]:
-    last_msg = state["messages"][-1]
-    if hasattr(last_msg, "tool_calls") and last_msg.tool_calls:
-        return "continue"
-    return "END"
+def should_continue(state: FraudInvestigationState) -> Literal["continue", "END"]:
+    return "continue" if should_run_tools(state["messages"]) else "END"
 
 
 # ---------------------------------------------------------------------------
@@ -267,19 +253,9 @@ def parse_output(state: FraudInvestigationState) -> dict:
 
     summary_prompt = "\n".join(lines)
 
-    summary_text = ""
-    for provider, models in model_fallbacks("groq"):
-        for model in models:
-            try:
-                _llm = llm(provider, model=model)
-                result = _llm.invoke([SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=summary_prompt)])
-                summary_text = result.content
-                if summary_text and summary_text.strip():
-                    break
-            except Exception as e:
-                logger.warning("Failed to write summary with model %s/%s: %s", provider, model, e)
-        if summary_text and summary_text.strip():
-            break
+    summary_text = summarize_with_fallback(
+        [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=summary_prompt)],
+    )
 
     if not summary_text or not summary_text.strip():
         summary_text = f"Fraud investigation complete. Recommendation: {risk_result['recommendation']}."

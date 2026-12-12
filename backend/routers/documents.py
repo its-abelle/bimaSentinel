@@ -38,7 +38,7 @@ async def upload_document(
     # Serialize changes to evidence with the investigation's input snapshot.
     updated = await db.execute(
         update(Claim)
-        .where(Claim.id == claim_id, Claim.status.in_(("pending", "failed")))
+        .where(Claim.id == claim_id, Claim.status.in_(("pending", "failed", "stopped")))
         .values(status=Claim.status)
         .returning(Claim.id)
     )

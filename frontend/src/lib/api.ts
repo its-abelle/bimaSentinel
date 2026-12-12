@@ -37,6 +37,17 @@ export function startInvestigation(claimId: string): Promise<{ claim_id: string;
   return request(`/claims/${claimId}/investigate`, { method: "POST" })
 }
 
+export async function stopInvestigation(claimId: string): Promise<{ claim_id: string; status: "stopped" }> {
+  try {
+    return await request(`/claims/${claimId}/investigate/stop`, { method: "POST" })
+  } catch (error) {
+    if (error instanceof Error && error.message === "Not Found") {
+      throw new Error("The running backend lacks the stop endpoint. Restart the backend, then try again.")
+    }
+    throw error
+  }
+}
+
 export function makeDecision(claimId: string, data: DecisionBody): Promise<{ claim_id: string; status: string; decision: string }> {
   return request(`/dashboard/claims/${claimId}/decision`, {
     method: "POST",

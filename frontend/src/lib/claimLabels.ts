@@ -2,6 +2,7 @@ export const statusLabels: Record<string, string> = {
   pending: "Awaiting investigation",
   investigating: "Investigating",
   failed: "Investigation failed",
+  stopped: "Investigation stopped",
   completed: "Ready for review",
   decision_pending: "Ready for review",
   finalized: "Closed",

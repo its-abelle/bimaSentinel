@@ -23,6 +23,9 @@ async def get_db():
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        claim_columns = await conn.run_sync(lambda sync_conn: inspect(sync_conn).get_columns("claims"))
-        if not any(column["name"] == "document_id_number" for column in claim_columns):
+        columns = await conn.run_sync(lambda sync_conn: inspect(sync_conn).get_columns("claims"))
+        column_names = {column["name"] for column in columns}
+        if "document_id_number" not in column_names:
             await conn.exec_driver_sql("ALTER TABLE claims ADD COLUMN document_id_number VARCHAR(50) DEFAULT ''")
+        if "investigation_id" not in column_names:
+            await conn.exec_driver_sql("ALTER TABLE claims ADD COLUMN investigation_id VARCHAR(36)")

@@ -13,6 +13,12 @@ from sqlalchemy import select, update
 
 from backend.db.database import async_session
 from backend.db.models import Claim
+from graph.investigation_limits import (
+    InvestigationBudget,
+    InvestigationCancelled,
+    InvestigationLimitReached,
+    active_budget,
+)
 from graph.main import compiled_main, MainState
 from backend.config import settings
 
@@ -21,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class InvestigationRun:
+    id: str
+    budget: InvestigationBudget = field(default_factory=InvestigationBudget)
     events: list[str] = field(default_factory=list)
     updated: asyncio.Event = field(default_factory=asyncio.Event)
     finished: bool = False
@@ -28,6 +36,10 @@ class InvestigationRun:
 
     def publish(self, event: str) -> None:
         self.events.append(event)
+        self.updated.set()
+
+    def finish(self) -> None:
+        self.finished = True
         self.updated.set()
 
     async def subscribe(self) -> AsyncGenerator[str, None]:
@@ -58,6 +70,8 @@ async def mark_interrupted_runs() -> None:
 
 
 async def stop_active_runs() -> None:
+    for run in active_runs.values():
+        run.budget.cancelled.set()
     tasks = [run.task for run in active_runs.copy().values() if run.task is not None]
     for task in tasks:
         task.cancel()
@@ -65,42 +79,72 @@ async def stop_active_runs() -> None:
     active_runs.clear()
 
 
-def launch_investigation(claim: dict) -> None:
-    claim_id = claim["id"]
-    run = InvestigationRun()
+def register_investigation(claim_id: str, investigation_id: str) -> InvestigationRun:
+    run = InvestigationRun(id=investigation_id)
     active_runs[claim_id] = run
-    run.task = asyncio.create_task(_drive_investigation(claim, run))
+    return run
+
+
+def finish_investigation(claim_id: str, run: InvestigationRun) -> None:
+    run.finish()
+    if active_runs.get(claim_id) is run:
+        active_runs.pop(claim_id)
+
+
+def launch_investigation(claim: dict, run: InvestigationRun) -> None:
+    if not run.finished:
+        run.task = asyncio.create_task(_drive_investigation(claim, run))
+
+
+def cancel_investigation(claim_id: str, run: InvestigationRun) -> None:
+    run.budget.cancelled.set()
+    if not run.finished:
+        run.publish(_sse("stopped", {"claim_id": claim_id}))
+    finish_investigation(claim_id, run)
+    if run.task is not None:
+        run.task.cancel()
 
 
 async def _drive_investigation(claim: dict, run: InvestigationRun) -> None:
     claim_id = claim["id"]
+    budget_token = active_budget.set(run.budget)
     try:
         async with asyncio.timeout(settings.INVESTIGATION_TIMEOUT_SECONDS):
             async for event in run_investigation(claim):
                 run.publish(event)
-    except Exception:
-        logger.exception("Investigation failed for claim %s", claim_id)
+    except InvestigationCancelled:
+        pass
+    except Exception as exc:
+        run.budget.cancelled.set()
+        limited = isinstance(exc, (InvestigationLimitReached, TimeoutError))
+        status = "stopped" if limited else "failed"
+        if not limited:
+            logger.exception("Investigation failed for claim %s", claim_id)
         try:
             async with async_session() as session:
                 await session.execute(
                     update(Claim)
-                    .where(Claim.id == claim_id, Claim.status == "investigating")
-                    .values(status="failed")
+                    .where(Claim.id == claim_id, Claim.status == "investigating", Claim.investigation_id == run.id)
+                    .values(status=status)
                 )
                 await session.commit()
         except Exception:
-            logger.exception("Could not save failure for claim %s", claim_id)
-        run.publish(_sse("error", {"claim_id": claim_id, "error": "Investigation failed. You can retry from this claim."}))
+            logger.exception("Could not save investigation status for claim %s", claim_id)
+        if not run.finished:
+            if limited:
+                message = "The investigation reached its time limit." if isinstance(exc, TimeoutError) else str(exc)
+                run.publish(_sse("stopped", {"claim_id": claim_id, "message": message}))
+            else:
+                run.publish(_sse("error", {"claim_id": claim_id, "error": "Investigation failed. You can retry from this claim."}))
     finally:
-        run.finished = True
-        run.updated.set()
-        if active_runs.get(claim_id) is run:
-            active_runs.pop(claim_id)
+        run.budget.cancelled.set()
+        active_budget.reset(budget_token)
+        finish_investigation(claim_id, run)
 
 
-async def stream_claim_status(claim_id: str, status: str) -> AsyncGenerator[str, None]:
+async def stream_claim_status(claim_id: str, status: str, investigation_id: str | None) -> AsyncGenerator[str, None]:
     run = active_runs.get(claim_id)
-    if run is not None:
+    if status == "investigating" and run is not None and run.id == investigation_id:
         async for event in run.subscribe():
             yield event
     elif status in ("completed", "finalized", "decision_pending"):
@@ -111,6 +155,8 @@ async def stream_claim_status(claim_id: str, status: str) -> AsyncGenerator[str,
             current_status = await session.scalar(select(Claim.status).where(Claim.id == claim_id))
         if current_status in ("completed", "finalized", "decision_pending"):
             yield _sse("complete", {"claim_id": claim_id, "status": current_status})
+        elif current_status == "stopped":
+            yield _sse("stopped", {"claim_id": claim_id})
         else:
             yield _sse("error", {"claim_id": claim_id, "error": "There is no active investigation for this claim."})
 
@@ -174,12 +220,18 @@ async def run_investigation(claim: dict) -> AsyncGenerator[str, None]:
         raise RuntimeError("The investigation finished without a result.")
 
     async with async_session() as session:
-        result = await session.execute(select(Claim).where(Claim.id == claim_id))
+        result = await session.execute(
+            update(Claim)
+            .where(Claim.id == claim_id, Claim.status == "investigating", Claim.investigation_id == claim.get("investigation_id"))
+            .values(status="completed")
+            .returning(Claim)
+        )
         db_claim = result.scalar_one_or_none()
-        if db_claim:
-            _update_claim_from_state(db_claim, cast(MainState, final_state))
-            db_claim.status = "completed"
-            await session.commit()
+        if db_claim is None:
+            return
+        _update_claim_from_state(db_claim, cast(MainState, final_state))
+        db_claim.status = "completed"
+        await session.commit()
 
     yield _sse("complete", {"claim_id": claim_id, "status": "completed"})
 

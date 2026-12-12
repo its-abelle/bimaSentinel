@@ -7,6 +7,12 @@ from langchain_core.messages import HumanMessage
 from langchain_groq import ChatGroq
 
 from graph.config import cfg
+from graph.investigation_limits import (
+    MODEL_TIMEOUT_SECONDS,
+    InvestigationCancelled,
+    InvestigationLimitReached,
+    reserve_model_attempt,
+)
 from graph.logging import logger
 
 VISION_MODEL = "qwen/qwen3.6-27b"
@@ -35,7 +41,13 @@ def analyze_image(image_path: str, prompt: str) -> str:
         mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
                 "gif": "image/gif", "webp": "image/webp"}.get(ext, "image/jpeg")
 
-        llm = ChatGroq(model=VISION_MODEL, groq_api_key=cfg.groq_api_key, temperature=0.1)
+        llm = ChatGroq(
+            model=VISION_MODEL,
+            groq_api_key=cfg.groq_api_key,
+            temperature=0.1,
+            timeout=MODEL_TIMEOUT_SECONDS,
+            max_retries=0,
+        )
 
         msg = HumanMessage(
             content=[
@@ -44,9 +56,12 @@ def analyze_image(image_path: str, prompt: str) -> str:
             ]
         )
 
+        reserve_model_attempt()
         response = llm.invoke([msg])
         return response.content or ""
 
+    except (InvestigationLimitReached, InvestigationCancelled):
+        raise
     except Exception as e:
         logger.error("Vision analysis failed for %s: %s", image_path, e)
         return f"Error analyzing image: {e}"

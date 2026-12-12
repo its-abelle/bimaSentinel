@@ -9,7 +9,7 @@ const filters = [
   { label: "All claims", statuses: [] },
   { label: "Ready for review", statuses: ["completed", "decision_pending"] },
   { label: "Investigating", statuses: ["investigating"] },
-  { label: "Needs attention", statuses: ["pending", "failed"] },
+  { label: "Needs attention", statuses: ["pending", "failed", "stopped"] },
   { label: "Closed", statuses: ["finalized"] },
 ]
 

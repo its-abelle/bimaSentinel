@@ -39,6 +39,8 @@ npm --prefix frontend run dev -- --host 127.0.0.1
 
 Open the [claim form](http://127.0.0.1:5173/) and look up `CUS-001`. Use the [claims queue](http://127.0.0.1:5173/dashboard) to follow the investigation and record a decision. The [API docs](http://127.0.0.1:8000/docs) list the available endpoints.
 
+Use **Stop investigation** on a running claim to end that run. You can retry the saved claim and attachments. Each run has a five-minute deadline and a shared budget of 60 text and image model attempts. Set `BIMA_MAX_MODEL_ATTEMPTS` in `.env` to adjust the budget. Agents also exit the tool loop when a response asks only for checks they already ran.
+
 If port `8000` is occupied, start the backend with `--port 8001` and run `BIMA_API_TARGET=http://127.0.0.1:8001 npm --prefix frontend run dev -- --host 127.0.0.1`. Run one backend process per database when trying the investigation workflow.
 
 ## Check changes
