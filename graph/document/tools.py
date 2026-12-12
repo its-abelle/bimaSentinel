@@ -94,7 +94,7 @@ def check_claimant_name_consistency(documents: str) -> str:
 
     name_fields_per_type = {
         "ID Card": ["full_name"],
-        "Police Abstract": ["officer_name"],
+        "Police Abstract": ["reported_by_name", "claimant_name"],
         "P50 Form": ["claimant_name"],
         "KRA PIN Certificate": ["full_name"],
         "Driving License": ["full_name"],
@@ -108,9 +108,10 @@ def check_claimant_name_consistency(documents: str) -> str:
         expected = name_fields_per_type.get(doc_type, [])
         for f in expected:
             val = fields.get(f)
-            if val:
-                names.append(val.strip().lower())
+            if isinstance(val, str) and val.strip():
+                names.append(val.strip().casefold())
                 field_sources.append({"doc_type": doc_type, "field": f, "value": val.strip()})
+                break
 
     if not names:
         return json.dumps({"consistent": True, "name_count": 0, "reason": "No name fields found to compare"})
@@ -137,6 +138,23 @@ _REQUIRED_DOCS_BY_CLAIM_TYPE = {
     "default": ["ID Card", "Police Abstract", "P50 Form"],
 }
 
+_UPLOAD_DOCUMENT_TYPES = {
+    "police_abstract": "Police Abstract",
+    "p50_form": "P50 Form",
+    "id_card": "ID Card",
+    "driving_license": "Driving License",
+    "damage_photo": "Damage Photo",
+}
+
+
+def document_type_label(upload_type: str) -> str:
+    return _UPLOAD_DOCUMENT_TYPES.get(upload_type, upload_type)
+
+
+def missing_document_types(submitted_types: set[str], claim_type: str = "motor_vehicle") -> list[str]:
+    required = _REQUIRED_DOCS_BY_CLAIM_TYPE.get(claim_type, _REQUIRED_DOCS_BY_CLAIM_TYPE["default"])
+    return [name for name in required if name not in submitted_types]
+
 
 @tool
 def identify_missing_documents(documents: str, claim_type: str = "motor_vehicle") -> str:
@@ -157,7 +175,7 @@ def identify_missing_documents(documents: str, claim_type: str = "motor_vehicle"
     submitted_types = {d.get("doc_type", "") for d in docs if d.get("doc_type")}
     required = _REQUIRED_DOCS_BY_CLAIM_TYPE.get(claim_type, _REQUIRED_DOCS_BY_CLAIM_TYPE["default"])
 
-    missing = [rt for rt in required if rt not in submitted_types]
+    missing = missing_document_types(submitted_types, claim_type)
     return json.dumps({
         "missing_docs": missing,
         "submitted_count": len(submitted_types),
@@ -174,7 +192,7 @@ def identify_missing_documents(documents: str, claim_type: str = "motor_vehicle"
 
 @tool
 def analyze_document_image(image_path: str, doc_type: str, customer_name: str) -> str:
-    """Analyze an uploaded document image using computer vision to verify authenticity and extract details.
+    """Extract visible document details and flag issues for an officer to check.
 
     Parameters:
         image_path: Absolute filesystem path to the uploaded document image.
@@ -184,7 +202,7 @@ def analyze_document_image(image_path: str, doc_type: str, customer_name: str) -
     prompt = (
         f"You are a document verification specialist. Analyze this {doc_type} image "
         f"for claimant '{customer_name}'. Determine:\n"
-        f"1. Is this a valid {doc_type} document?\n"
+        f"1. Is the image readable and consistent with the visible layout of a {doc_type}?\n"
         f"2. Does the name match '{customer_name}'?\n"
         f"3. Are all required fields visible and complete?\n"
         f"4. Any visible signs of tampering or forgery?\n"
@@ -193,22 +211,13 @@ def analyze_document_image(image_path: str, doc_type: str, customer_name: str) -
         f"suspicious (bool), reason (str)."
     )
     result = analyze_image(image_path, prompt)
-    # Ensure we return parseable JSON
     try:
-        import json
         parsed = json.loads(result)
         if not isinstance(parsed, dict):
             raise ValueError("not a dict")
     except (json.JSONDecodeError, ValueError, TypeError):
-        result = json.dumps({
-            "valid": False,
-            "name_match": False,
-            "extracted_name": "",
-            "completeness": "unknown",
-            "suspicious": True,
-            "reason": f"Vision analysis failed to return valid JSON: {result[:200]}",
-        })
-    return result
+        return json.dumps({"error": "No usable document image extraction", "image_path": image_path, "doc_type": doc_type})
+    return json.dumps({**parsed, "image_path": image_path, "doc_type": doc_type, "customer_name": customer_name})
 
 
 @tool

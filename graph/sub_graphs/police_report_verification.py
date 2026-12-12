@@ -5,6 +5,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
+from graph.evidence import matching_evidence_messages, missing_tool_evidence, require_evidence
 from graph.investigation_limits import should_run_tools
 from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.police.state import PoliceOutputState
@@ -176,7 +177,11 @@ def _extract_tool_data(messages: list) -> dict:
 
 
 def parse_output(state: PoliceReportVerificationState) -> dict:
-    messages = state.get("messages", [])
+    messages = matching_evidence_messages(state.get("messages", []), {
+        "report_number": state.get("police_report_number"),
+        "provided_registration": state.get("vehicle_registration"),
+        "provided_customer_id": state.get("customer_id"),
+    })
 
     data = _extract_tool_data(messages)
 
@@ -224,7 +229,21 @@ def parse_output(state: PoliceReportVerificationState) -> dict:
     if not summary_text or not summary_text.strip():
         summary_text = f"Police report verification complete. Recommendation: {risk_result['recommendation']}."
 
-    return {
+    report = {"found": True, "report_number": state.get("police_report_number", "")}
+    gaps = missing_tool_evidence(messages, [
+        ("police record lookup", "verify_police_report", report),
+        ("loss and report date comparison", "check_report_date_consistency", {
+            **report, "incident_date": state.get("incident_date", ""),
+        }),
+        ("report-to-vehicle comparison", "check_report_vehicle_match", {
+            **report, "provided_registration": state.get("vehicle_registration", ""),
+        }),
+        ("report-to-claimant comparison", "check_report_customer_match", {
+            **report, "provided_customer_id": state.get("customer_id", ""),
+        }),
+    ])
+
+    result = {
         "report_found": data["report_found"],
         "report_valid": data["report_valid"],
         "report_number": data["report_number"],
@@ -249,6 +268,7 @@ def parse_output(state: PoliceReportVerificationState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
+    return require_evidence(result, "police", gaps)
 
 
 builder = StateGraph(

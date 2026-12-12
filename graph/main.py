@@ -4,7 +4,6 @@ Independent checks begin together. Damage and fraud wait for the vehicle
 valuation. Risk assessment waits for all seven checks before recommendation.
 """
 
-import json
 from typing import TypedDict, Annotated, Any
 import operator
 
@@ -19,7 +18,6 @@ from graph.sub_graphs.damage_assessment import compiled_damage_assessment
 from graph.sub_graphs.fraud_investigation import compiled_fraud_investigation
 from graph.sub_graphs.risk_assessment import compiled_risk_assessment
 from graph.sub_graphs.recommendation import compiled_recommendation
-from graph.sub_graphs.customer_communication import compiled_customer_communication
 
 # ---------------------------------------------------------------------------
 # Full orchestrator state (covers all sub-graph inputs + outputs)
@@ -33,6 +31,7 @@ class MainState(TypedDict):
     customer_id: str
     policy_number: str
     documents_submitted: list
+    received_document_types: list[str]
     police_report_number: str
     incident_date: str
     damage_description: str
@@ -223,6 +222,7 @@ def run_policy(state: MainState) -> dict:
             "policy_number": state["policy_number"],
             "customer_id": state["customer_id"],
             "vehicle_registration": state["vehicle_registration"],
+            "incident_date": state.get("incident_date", ""),
         },
         config={"recursion_limit": 50},
     )
@@ -242,6 +242,8 @@ def run_document(state: MainState) -> dict:
             "policy_number": state["policy_number"],
             "vehicle_registration": state["vehicle_registration"],
             "documents_submitted": state.get("documents_submitted", []),
+            "received_document_types": state.get("received_document_types", []),
+            "customer_name": state.get("customer_name", ""),
             "uploaded_document_paths": state.get("uploaded_document_paths", []),
             "uploaded_document_types": state.get("uploaded_document_types", []),
         },
@@ -264,7 +266,7 @@ def run_police(state: MainState) -> dict:
     if text_finding:
         combined_findings.append(text_finding)
     return {
-        **{k: v for k, v in result.items() if k not in ("findings", "findings_list")},
+        **{k: v for k, v in result.items() if k not in ("findings", "findings_list", "incident_date")},
         "findings": combined_findings,
         "police_report_findings_text": text_finding,
     }
@@ -275,6 +277,7 @@ def run_damage(state: MainState) -> dict:
         {
             "vehicle_registration": state["vehicle_registration"],
             "market_value": state.get("market_value", 0.0),
+            "incident_date": state.get("incident_date", ""),
             "damage_description": state.get("damage_description", ""),
             "uploaded_document_paths": state.get("uploaded_document_paths", []),
             "uploaded_document_types": state.get("uploaded_document_types", []),
@@ -310,21 +313,16 @@ def run_recommendation(state: MainState) -> dict:
 
 
 def run_communication(state: MainState) -> dict:
-    comm_input = {
-        "customer_id": state.get("customer_id", ""),
-        "claim_id": state.get("claim_id", ""),
-        "customer_name": state.get("customer_name", ""),
-        "customer_phone": state.get("customer_phone", ""),
-        "customer_email": state.get("customer_email", ""),
-        "final_recommendation": state.get("final_recommendation", ""),
-        "recommendation_category": state.get("recommendation_category", ""),
-        "rationale": state.get("rationale", ""),
-        "settlement_amount": state.get("settlement_amount", 0.0),
-        "conditions": state.get("conditions", []),
-        "actions": state.get("actions", []),
-        "vehicle_registration": state.get("vehicle_registration", ""),
+    send_sms = bool(state.get("customer_phone"))
+    return {
+        "email_subject": "",
+        "email_body": "",
+        "sms_body": "",
+        "send_email": False,
+        "send_sms": send_sms,
+        "channels": ["sms"] if send_sms else [],
     }
-    return compiled_customer_communication.invoke(comm_input, config={"recursion_limit": 50})
+
 
 
 # ---------------------------------------------------------------------------

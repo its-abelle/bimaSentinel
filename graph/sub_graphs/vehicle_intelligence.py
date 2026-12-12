@@ -5,6 +5,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
+from graph.evidence import matching_evidence_messages, missing_tool_evidence, require_evidence
 from graph.investigation_limits import should_run_tools
 from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.vehicle.state import VehicleOutputState
@@ -315,7 +316,7 @@ def _extract_tool_data(messages: list) -> dict:
 
 
 def parse_output(state: VehicleIntelligenceState) -> dict:
-    messages = state.get("messages", [])
+    messages = matching_evidence_messages(state.get("messages", []), {"registration_number": state.get("vehicle_registration"), "policy_number": state.get("policy_number")})
     customer_id = state.get("customer_id", "")
 
     # 1. Extract all deterministic data from tool messages
@@ -386,7 +387,16 @@ def parse_output(state: VehicleIntelligenceState) -> dict:
         summary_text = f"Vehicle investigation complete. Recommendation: {risk_result['recommendation']}."
 
 
-    return {
+    registration = state.get("vehicle_registration", "")
+    gaps = missing_tool_evidence(messages, [
+        ("vehicle register lookup", "lookup_vehicle", {"found": True, "registration_number": registration}),
+        ("vehicle-to-policy link", "lookup_vehicle_policy", {
+            "registration_number": registration, "policy_number": state.get("policy_number", ""),
+        }),
+        ("theft-register check", "lookup_vehicle_theft_registry", {"registration_number": registration}),
+    ])
+
+    result = {
         "vehicle_verified": data["vehicle_found"],
         "registration_valid": data["registration_valid"],
         "policy_vehicle_match": data["policy_match"],
@@ -415,6 +425,7 @@ def parse_output(state: VehicleIntelligenceState) -> dict:
         "model": data["model"],
         "manufacture_year": data["manufacture_year"],
     }
+    return require_evidence(result, "vehicle", gaps)
 
 
 # ---------------------------------------------------------------------------

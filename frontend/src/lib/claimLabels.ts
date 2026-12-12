@@ -15,6 +15,7 @@ export const decisionLabels: Record<string, string> = {
 }
 
 export const recommendationLabels: Record<string, string> = {
+  STANDARD_REVIEW: "Standard review",
   AUTO_APPROVE: "Approve",
   CONDITIONAL_APPROVE: "Approve with conditions",
   MANUAL_REVIEW: "Manual review",
@@ -35,6 +36,7 @@ export const documentLabels: Record<string, string> = {
   police_abstract: "Police abstract",
   p50_form: "P50 form",
   id_card: "National ID",
+  driving_license: "Driving licence",
   damage_photo: "Damage photo",
   other: "Other",
 }

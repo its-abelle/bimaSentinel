@@ -41,9 +41,11 @@ class EntityBlacklistRepository(BaseRepository):
     def __init__(self):
         super().__init__("entity_blacklist.json")
 
-    def is_blacklisted(self, entity_id: str) -> dict | None:
+    def is_blacklisted(self, entity_id: str, entity_type: str | None = None) -> dict | None:
         for entry in self._load():
-            if entry["entity_id"] == entity_id:
+            if entry["entity_id"] == entity_id and (
+                entity_type is None or entry["entity_type"].casefold() == entity_type.casefold()
+            ):
                 return entry
         return None
 

@@ -4,6 +4,7 @@ import json
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from os import getenv
+from pathlib import Path
 from threading import Event, Lock
 
 MAX_MODEL_ATTEMPTS = 60
@@ -21,6 +22,7 @@ class InvestigationCancelled(RuntimeError):
 
 @dataclass
 class InvestigationBudget:
+    allowed_image_paths: frozenset[Path] = frozenset()
     max_attempts: int = field(default_factory=lambda: int(getenv("BIMA_MAX_MODEL_ATTEMPTS", str(MAX_MODEL_ATTEMPTS))))
     cancelled: Event = field(default_factory=Event)
     attempts: int = 0

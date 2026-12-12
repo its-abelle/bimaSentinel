@@ -11,6 +11,7 @@ from graph.investigation_limits import (
     MODEL_TIMEOUT_SECONDS,
     InvestigationCancelled,
     InvestigationLimitReached,
+    active_budget,
     reserve_model_attempt,
 )
 from graph.logging import logger
@@ -29,6 +30,9 @@ def analyze_image(image_path: str, prompt: str) -> str:
         The model's response text, or an error message string.
     """
     path = Path(image_path)
+    budget = active_budget.get()
+    if budget is not None and path.resolve() not in budget.allowed_image_paths:
+        return "Error: Image is outside the claim's registered attachments."
     if not path.exists():
         return f"Error: Image not found at {image_path}"
 

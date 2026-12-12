@@ -168,7 +168,7 @@ print()
 # 4. Deterministic: Recommendation
 # =========================================================================
 
-# Scenario A: CRITICAL → REJECT
+# Scenario A: CRITICAL → MANUAL_REVIEW
 r = compiled_recommendation.invoke({
     "overall_risk_score": 85,
     "overall_risk_level": "CRITICAL",
@@ -176,8 +176,8 @@ r = compiled_recommendation.invoke({
     "override_reason": "Vehicle is stolen",
     "breakdown": {},
 })
-assert r["final_recommendation"] == "REJECT_CLAIM", f"Expected REJECT_CLAIM, got {r['final_recommendation']}"
-assert r["recommendation_category"] == "REJECT"
+assert r["final_recommendation"] == "MANUAL_REVIEW"
+assert r["recommendation_category"] == "MANUAL_REVIEW"
 assert r["settlement_amount"] == 0
 print(f"✅ CRITICAL → {r['final_recommendation']} (settlement=KES {r['settlement_amount']:,.0f})")
 
@@ -194,7 +194,7 @@ assert len(r["conditions"]) > 0
 assert len(r["actions"]) > 0
 print(f"✅ HIGH → {r['final_recommendation']} ({len(r['conditions'])} conditions, {len(r['actions'])} actions)")
 
-# Scenario C: MEDIUM → CONDITIONAL_APPROVE
+# Scenario C: MEDIUM → MANUAL_REVIEW
 r = compiled_recommendation.invoke({
     "overall_risk_score": 35,
     "overall_risk_level": "MEDIUM",
@@ -202,11 +202,11 @@ r = compiled_recommendation.invoke({
     "override_reason": "",
     "breakdown": {},
 })
-assert r["final_recommendation"] == "CONDITIONAL_APPROVE"
-assert r["settlement_amount"] > 0
+assert r["final_recommendation"] == "MANUAL_REVIEW"
+assert r["settlement_amount"] == 0
 print(f"✅ MEDIUM → {r['final_recommendation']} (settlement=KES {r['settlement_amount']:,.0f})")
 
-# Scenario D: LOW → AUTO_APPROVE
+# Scenario D: LOW → STANDARD_REVIEW
 r = compiled_recommendation.invoke({
     "overall_risk_score": 10,
     "overall_risk_level": "LOW",
@@ -214,9 +214,9 @@ r = compiled_recommendation.invoke({
     "override_reason": "",
     "breakdown": {},
 })
-assert r["final_recommendation"] == "AUTO_APPROVE", f"Expected AUTO_APPROVE, got {r['final_recommendation']}"
-assert r["recommendation_category"] == "AUTO_APPROVE"
-assert r["settlement_amount"] == 500000
+assert r["final_recommendation"] == "STANDARD_REVIEW"
+assert r["recommendation_category"] == "STANDARD_REVIEW"
+assert r["settlement_amount"] == 0
 print(f"✅ LOW → {r['final_recommendation']} (settlement=KES {r['settlement_amount']:,.0f})")
 print()
 
@@ -263,8 +263,8 @@ final_rec = compiled_recommendation.invoke({
     "override_reason": aggregated.get("override_reason", ""),
     "breakdown": aggregated.get("breakdown", {}),
 })
-assert final_rec["final_recommendation"] in ("REJECT_CLAIM", "MANUAL_REVIEW", "CONDITIONAL_APPROVE", "AUTO_APPROVE")
-assert final_rec["recommendation_category"] in ("REJECT", "MANUAL_REVIEW", "CONDITIONAL_APPROVE", "AUTO_APPROVE")
+assert final_rec["final_recommendation"] == "MANUAL_REVIEW"
+assert final_rec["recommendation_category"] == "MANUAL_REVIEW"
 assert "summary" in final_rec
 print(f"Pipeline: recommendation → {final_rec['final_recommendation']} ({final_rec['recommendation_category']})")
 print(f"  Rationale: {final_rec['rationale']}")
@@ -290,7 +290,7 @@ print("  • Sequential pipeline: risk → recommendation → communication")
 print("  • Risk assessment: aggregation rules (LOW/MEDIUM/HIGH/CRITICAL)")
 print("  • Risk assessment: escalation rules (3+ HIGH → CRITICAL)")
 print("  • Risk assessment: single CRITICAL override")
-print("  • Recommendation: all 4 levels (REJECT → AUTO_APPROVE)")
+print("  • Recommendation: standard or manual review without a payout estimate")
 print("  • Communication: 6 templates valid")
 print("  • Full deterministic pipeline from domain scores → final recommendation")
 print()

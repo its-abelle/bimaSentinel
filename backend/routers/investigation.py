@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.database import async_session, get_db
 from backend.db.models import Claim, Document
+from graph.document.tools import document_type_label
 from backend.services.agent_service import (
     active_runs,
     cancel_investigation,
@@ -18,12 +19,6 @@ from backend.services.agent_service import (
 
 router = APIRouter(prefix="/api/claims", tags=["investigation"])
 
-DOCUMENT_NAMES = {
-    "police_abstract": "Police Abstract",
-    "p50_form": "P50 Form",
-    "id_card": "ID Card",
-    "damage_photo": "Damage Photo",
-}
 
 
 @router.post("/{claim_id}/investigate")
@@ -51,13 +46,13 @@ async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db))
     docs = doc_result.scalars().all()
     image_docs = [document for document in docs if not document.filename.lower().endswith(".pdf")]
     submitted = [
-        {"doc_type": DOCUMENT_NAMES.get(item, item)} if isinstance(item, str) else item
+        {"doc_type": document_type_label(item)} if isinstance(item, str) else item
         for item in (claim.documents_submitted or [])
         if isinstance(item, (str, dict))
     ]
     reported_types = {item.get("doc_type") for item in submitted if isinstance(item.get("doc_type"), str)}
     for kind in dict.fromkeys(document.doc_type for document in docs if document.doc_type):
-        name = DOCUMENT_NAMES.get(kind, kind)
+        name = document_type_label(kind)
         if name not in reported_types:
             submitted.append({"doc_type": name})
             reported_types.add(name)
@@ -69,6 +64,7 @@ async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db))
         "customer_id": claim.customer_id,
         "policy_number": claim.policy_number,
         "documents_submitted": submitted,
+        "received_document_types": [document_type_label(document.doc_type) for document in docs],
         "police_report_number": claim.police_report_number or "",
         "incident_date": claim.incident_date or "",
         "damage_description": claim.damage_description or "",

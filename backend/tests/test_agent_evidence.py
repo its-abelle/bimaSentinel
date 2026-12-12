@@ -1,0 +1,217 @@
+import json
+from collections.abc import Callable
+from contextlib import ExitStack
+from unittest import TestCase
+from unittest.mock import patch
+
+from langchain_core.messages import AIMessage, ToolMessage
+
+from graph.document.tools import check_claimant_name_consistency
+from graph.fraud.tools import evaluate_fraud_rules
+from graph.investigation_limits import InvestigationBudget, active_budget
+from graph.main import compiled_main
+from graph.police.tools import check_report_date_consistency
+from graph.sub_graphs import (
+    customer_history,
+    damage_assessment,
+    document_intelligence,
+    fraud_investigation,
+    police_report_verification,
+    policy_intelligence,
+    vehicle_intelligence,
+)
+from graph.vision import analyze_image
+
+CLAIM = {
+    "claim_id": "offline-review",
+    "vehicle_registration": "KCA 001A",
+    "customer_id": "CUS-001",
+    "policy_number": "POL-001",
+    "police_report_number": "OB-2025-001",
+    "incident_date": "2025-06-01",
+    "claim_amount": 45000,
+    "market_value": 3200000,
+    "customer_phone": "",
+    "customer_name": "Synthetic Claimant",
+}
+DOCUMENTS = [
+    ("ID Card", "ID-FIXTURE01", {"full_name": "Synthetic Claimant"}),
+    ("Police Abstract", "OB-2025-001", {"officer_name": "Synthetic Officer"}),
+    ("P50 Form", "P50-FIXTURE01", {"claimant_name": "Synthetic Claimant"}),
+    ("Driving License", "DL-FIXTURE01", {"full_name": "Synthetic Claimant"}),
+]
+DOCUMENT_RECORDS = [{"doc_type": kind, "fields": fields} for kind, _, fields in DOCUMENTS]
+IMAGE_TYPES = ["id_card", "police_abstract", "p50_form", "driving_license"]
+IMAGE_PATHS = [f"/synthetic/attachments/{kind}.png" for kind in IMAGE_TYPES]
+PARSERS = {
+    "vehicle": vehicle_intelligence,
+    "policy": policy_intelligence,
+    "customer": customer_history,
+    "police": police_report_verification,
+    "damage": damage_assessment,
+    "fraud": fraud_investigation,
+    "document": document_intelligence,
+}
+
+
+def scripted_model(calls: list[tuple[str, dict]]) -> Callable:
+    def respond(messages, **kwargs):
+        if any(isinstance(message, ToolMessage) for message in messages):
+            return AIMessage(content="Finished fixture checks.")
+        return AIMessage(content="", tool_calls=[
+            {"name": tool, "args": args, "id": f"fixture-{index}"}
+            for index, (tool, args) in enumerate(calls)
+        ])
+    return respond
+
+
+class AgentEvidenceTests(TestCase):
+    def setUp(self):
+        token = active_budget.set(InvestigationBudget(max_attempts=0))
+        self.addCleanup(active_budget.reset, token)
+
+    def test_every_agent_reports_missing_evidence_as_unknown(self):
+        for domain, module in PARSERS.items():
+            with self.subTest(domain=domain):
+                result = module.parse_output({**CLAIM, "messages": []})
+                self.assertEqual(result[f"{domain}_risk_level"], "UNKNOWN")
+                self.assertEqual(result[f"{domain}_risk_score"], 0)
+                self.assertTrue(result["evidence"])
+
+    def test_claim_linkage_document_inventory_and_loss_date(self):
+        policy_number = CLAIM["policy_number"]
+        registration = CLAIM["vehicle_registration"]
+        policy_tools = [
+            ("lookup_policy", {"policy_number": policy_number}),
+            ("check_policy_coverage", {"policy_number": policy_number, "vehicle_registration": registration}),
+            ("check_policy_payment", {"policy_number": policy_number}),
+            ("validate_policy_status", {"policy_number": policy_number}),
+        ]
+        graph = policy_intelligence.compiled_policy_intelligence
+        with patch.object(policy_intelligence, "invoke_with_fallback", scripted_model(policy_tools)):
+            result = graph.invoke({**CLAIM, "incident_date": "2026-01-01"})
+            self.assertEqual(result["policy_risk_level"], "UNKNOWN")
+            self.assertIn("outside the policy term", result["findings"][0])
+        with patch.object(policy_intelligence, "invoke_with_fallback", scripted_model(policy_tools[1:])):
+            result = graph.invoke(CLAIM)
+            self.assertEqual(result["policy_risk_level"], "UNKNOWN")
+        with patch.object(policy_intelligence, "invoke_with_fallback", scripted_model(policy_tools)):
+            result = graph.invoke({**CLAIM, "policy_number": "POL-002"})
+            self.assertEqual(result["policy_risk_level"], "UNKNOWN")
+        fake_upload = document_intelligence.parse_output({
+            **CLAIM, "documents_submitted": DOCUMENT_RECORDS, "received_document_types": [],
+        })
+        self.assertIn("Police Abstract", fake_upload["missing_docs"])
+        self.assertEqual(fake_upload["document_risk_level"], "UNKNOWN")
+        unreadable = document_intelligence.parse_output({
+            **CLAIM, "documents_submitted": DOCUMENT_RECORDS,
+            "received_document_types": [kind for kind, _, _ in DOCUMENTS],
+        })
+        self.assertEqual(unreadable["missing_docs"], [])
+        self.assertIn("attachment content requires review", unreadable["findings"][0])
+
+    def test_unrelated_garage_does_not_flag_this_claim(self):
+        result = json.loads(evaluate_fraud_rules.invoke({
+            "customer_id": CLAIM["customer_id"],
+            "vehicle_reg": CLAIM["vehicle_registration"],
+            "policy_number": CLAIM["policy_number"],
+        }))
+        self.assertIn("FR-007", result["not_evaluated_rule_ids"])
+        self.assertNotIn("FR-007", {rule["rule_id"] for rule in result["matching_rules"]})
+
+    def test_police_date_and_names_keep_distinct_roles(self):
+        result = json.loads(check_report_date_consistency.invoke({
+            "report_number": CLAIM["police_report_number"], "incident_date": "2025-06-02",
+        }))
+        self.assertEqual(result["days_between"], -1)
+        self.assertFalse(result["acceptable"])
+        names = json.loads(check_claimant_name_consistency.invoke({"documents": json.dumps(DOCUMENT_RECORDS)}))
+        self.assertTrue(names["consistent"])
+        self.assertEqual(names["name_count"], 3)
+
+    def test_older_quote_requires_an_adjuster(self):
+        with patch.object(damage_assessment, "invoke_with_fallback", scripted_model([
+            ("estimate_repair_cost", {"registration_number": CLAIM["vehicle_registration"]}),
+        ])):
+            result = damage_assessment.compiled_damage_assessment.invoke({**CLAIM, "incident_date": "2025-06-03"})
+        self.assertEqual(result["damage_risk_level"], "UNKNOWN")
+        self.assertIn("repair estimate date", result["findings"][0])
+
+    def test_vision_rejects_unregistered_file_without_calling_a_provider(self):
+        with patch("graph.vision.ChatGroq") as provider:
+            self.assertIn("outside the claim", analyze_image(__file__, "Synthetic test"))
+        provider.assert_not_called()
+
+    def test_full_graph_uses_actual_fixture_tools_and_preserves_the_loss_date(self):
+        registration = CLAIM["vehicle_registration"]
+        customer = CLAIM["customer_id"]
+        report = CLAIM["police_report_number"]
+        policy = CLAIM["policy_number"]
+        plans = {
+            "vehicle": [
+                ("lookup_vehicle", {"registration_number": registration}),
+                ("lookup_vehicle_policy", {"registration_number": registration, "policy_number": policy}),
+                ("lookup_vehicle_theft_registry", {"registration_number": registration}),
+            ],
+            "policy": [
+                ("lookup_policy", {"policy_number": policy}),
+                ("check_policy_coverage", {"policy_number": policy, "vehicle_registration": registration}),
+                ("check_policy_payment", {"policy_number": policy}),
+                ("validate_policy_status", {"policy_number": policy}),
+            ],
+            "customer": [
+                (tool, {"customer_id": customer}) for tool in (
+                    "lookup_customer", "check_customer_claims", "check_kyc_status",
+                )
+            ],
+            "police": [
+                ("verify_police_report", {"report_number": report}),
+                ("check_report_date_consistency", {"report_number": report, "incident_date": CLAIM["incident_date"]}),
+                ("check_report_vehicle_match", {"report_number": report, "vehicle_registration": registration}),
+                ("check_report_customer_match", {"report_number": report, "customer_id": customer}),
+            ],
+            "damage": [("estimate_repair_cost", {"registration_number": registration})],
+            "fraud": [
+                ("check_entity_blacklist", {"entity_type": "Customer", "entity_id": customer}),
+                ("check_entity_blacklist", {"entity_type": "Vehicle", "entity_id": registration}),
+                ("evaluate_fraud_rules", {"customer_id": customer, "vehicle_reg": registration, "policy_number": policy}),
+                ("cross_reference_claim", {
+                    "customer_id": customer, "claim_amount": CLAIM["claim_amount"], "market_value": CLAIM["market_value"],
+                }),
+            ],
+            "document": [
+                ("validate_document_format", {"doc_type": kind, "doc_number": value})
+                for kind, value, _ in DOCUMENTS
+            ] + [
+                ("analyze_document_image", {"doc_type": kind, "image_path": path, "customer_name": CLAIM["customer_name"]})
+                for (kind, _, _), path in zip(DOCUMENTS, IMAGE_PATHS, strict=True)
+            ] + [("check_claimant_name_consistency", {"documents": json.dumps(DOCUMENT_RECORDS)})],
+        }
+        with ExitStack() as mocks:
+            for domain, plan in plans.items():
+                mocks.enter_context(patch.object(PARSERS[domain], "invoke_with_fallback", scripted_model(plan)))
+            mocks.enter_context(patch("graph.document.tools.analyze_image", return_value=json.dumps({
+                "valid": True, "name_match": True, "completeness": "complete", "suspicious": False,
+            })))
+            result = compiled_main.invoke({
+                **CLAIM,
+                "documents_submitted": DOCUMENT_RECORDS,
+                "received_document_types": [kind for kind, _, _ in DOCUMENTS],
+                "uploaded_document_paths": IMAGE_PATHS,
+                "uploaded_document_types": IMAGE_TYPES,
+            })
+            missing_abstract = compiled_main.invoke({
+                **CLAIM,
+                "documents_submitted": DOCUMENT_RECORDS,
+                "received_document_types": [kind for kind, _, _ in DOCUMENTS if kind != "Police Abstract"],
+                "uploaded_document_paths": [path for kind, path in zip(IMAGE_TYPES, IMAGE_PATHS, strict=True)
+                                            if kind != "police_abstract"],
+                "uploaded_document_types": [kind for kind in IMAGE_TYPES if kind != "police_abstract"],
+            })
+        self.assertEqual(result["incident_date"], CLAIM["incident_date"])
+        self.assertEqual(set(result["breakdown"]), set(PARSERS))
+        self.assertTrue(all(entry["level"] != "UNKNOWN" for entry in result["breakdown"].values()), result["breakdown"])
+        self.assertEqual(result["final_recommendation"], "STANDARD_REVIEW")
+        self.assertEqual(result["settlement_amount"], 0)
+        self.assertEqual(missing_abstract["breakdown"]["document"]["level"], "UNKNOWN")
+        self.assertEqual(missing_abstract["final_recommendation"], "MANUAL_REVIEW")

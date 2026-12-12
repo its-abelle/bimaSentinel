@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import cast
 
 from sqlalchemy import select, update
@@ -93,6 +94,7 @@ def finish_investigation(claim_id: str, run: InvestigationRun) -> None:
 
 def launch_investigation(claim: dict, run: InvestigationRun) -> None:
     if not run.finished:
+        run.budget.allowed_image_paths = frozenset(Path(path).resolve() for path in claim.get("uploaded_document_paths", ()))
         run.task = asyncio.create_task(_drive_investigation(claim, run))
 
 
@@ -168,6 +170,7 @@ def _build_main_state(claim: dict) -> MainState:
         "customer_id": claim.get("customer_id", ""),
         "policy_number": claim.get("policy_number", ""),
         "documents_submitted": claim.get("documents_submitted", []),
+        "received_document_types": claim.get("received_document_types", []),
         "police_report_number": claim.get("police_report_number", ""),
         "incident_date": claim.get("incident_date", ""),
         "damage_description": claim.get("damage_description", ""),

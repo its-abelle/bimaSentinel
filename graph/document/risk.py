@@ -81,7 +81,7 @@ def compute_risk_score(data: dict) -> dict:
         evidence.append({"key": "Document Age", "value": "Expired"})
 
     # --- KRA PIN ---
-    if not data.get("kra_pin_valid"):
+    if data.get("kra_pin_valid") is False:
         score += 10
         findings.append("KRA PIN Certificate missing or invalid")
         evidence.append({"key": "KRA PIN", "value": "Invalid or missing"})
@@ -114,7 +114,7 @@ def compute_risk_score(data: dict) -> dict:
         recommendation = "PASS"
 
     return {
-        "risk_score": score,
+        "risk_score": min(score, 100),
         "risk_level": level,
         "recommendation": recommendation,
         "findings": findings,

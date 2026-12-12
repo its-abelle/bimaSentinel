@@ -5,6 +5,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
+from graph.evidence import missing_tool_evidence, require_evidence
 from graph.investigation_limits import should_run_tools
 from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.fraud.state import FraudOutputState
@@ -28,14 +29,13 @@ Your role is to conduct a thorough fraud investigation of an insurance claim.
 
 You must investigate the following areas systematically:
 
-1. **Entity blacklist check** — Check whether the customer, vehicle, or garage is on the fraud blacklist using `check_entity_blacklist`.
-2. **Fraud rule evaluation** — Evaluate all fraud rules against the claim context using `evaluate_fraud_rules`.
+1. **Entity blacklist check** — Check the customer and vehicle separately using `check_entity_blacklist`.
+2. **Fraud rule evaluation** — Run `evaluate_fraud_rules` and distinguish rules with unavailable evidence.
 3. **Claim cross-reference** — Cross-reference the claim amount against the vehicle's market value using `cross_reference_claim`.
 4. **Fraud pattern check** — Check the vehicle for known fraud patterns using `check_fraud_patterns`.
 5. **Final risk assessment** — After gathering all evidence, call `calculate_fraud_risk` with ALL findings to obtain the risk score, risk level, and recommendation.
 
-Important: Check blacklist for the customer (entity_type="Customer"), the vehicle (entity_type="Vehicle"), and the garage (entity_type="Garage") separately.
-For garages, use the garage ID if known, otherwise skip.
+Use entity_type="Customer" for the claimant and entity_type="Vehicle" for the vehicle.
 
 Follow this order. Do not skip steps.
 Do not assume any information — rely exclusively on tool outputs.
@@ -135,7 +135,7 @@ def should_continue(state: FraudInvestigationState) -> Literal["continue", "END"
 # ---------------------------------------------------------------------------
 
 
-def _extract_tool_data(messages: list) -> dict:
+def _extract_tool_data(messages: list, state: FraudInvestigationState) -> dict:
     """Walk all tool messages and extract structured data from each."""
     data = {
         "blacklist_checked": False,
@@ -168,14 +168,21 @@ def _extract_tool_data(messages: list) -> dict:
         tool_name = msg.name
 
         if tool_name == "check_entity_blacklist":
+            targets = {("customer", state.get("customer_id")), ("vehicle", state.get("vehicle_registration"))}
+            if (str(content.get("entity_type", "")).casefold(), content.get("entity_id")) not in targets:
+                continue
             data["blacklist_checked"] = True
             if content.get("blacklisted"):
                 data["entity_blacklisted"] = True
                 data["blacklist_reason"] = content.get("reason", "")
-                data["garage_history_reviewed"] = True
 
         elif tool_name == "evaluate_fraud_rules":
+            if (content.get("customer_id"), content.get("vehicle_reg"), content.get("policy_number")) != (
+                state.get("customer_id"), state.get("vehicle_registration"), state.get("policy_number"),
+            ):
+                continue
             data["rules_evaluated"] = True
+            data["not_evaluated_rule_ids"] = content.get("not_evaluated_rule_ids", [])
             data["matching_rules_count"] = content.get("matching_rules_count", 0)
             data["total_rule_weight"] = content.get("total_rule_weight", 0)
             data["applicable_rules"] = content.get("matching_rules", [])
@@ -185,10 +192,16 @@ def _extract_tool_data(messages: list) -> dict:
                 )
 
         elif tool_name == "cross_reference_claim":
+            if (content.get("claim_amount"), content.get("market_value")) != (
+                state.get("claim_amount"), state.get("market_value"),
+            ):
+                continue
             data["claim_cross_referenced"] = True
             data["claim_amount_anomaly"] = content.get("anomaly_detected", False)
 
         elif tool_name == "check_fraud_patterns":
+            if content.get("registration_number") != state.get("vehicle_registration"):
+                continue
             data["fraud_patterns_checked"] = True
             fraud_cases = content.get("fraud_cases", [])
             if fraud_cases:
@@ -207,7 +220,7 @@ def parse_output(state: FraudInvestigationState) -> dict:
     messages = state.get("messages", [])
 
     # 1. Extract all deterministic data from tool messages
-    data = _extract_tool_data(messages)
+    data = _extract_tool_data(messages, state)
 
     # 2. Compute risk score, level, recommendation
     risk_data = {
@@ -221,6 +234,8 @@ def parse_output(state: FraudInvestigationState) -> dict:
 
     # 3. Build findings and evidence
     findings, evidence = build_findings_and_evidence(data)
+    if skipped := data.get("not_evaluated_rule_ids"):
+        evidence.append({"key": "Fraud rules requiring additional evidence", "value": skipped})
 
     # Merge with risk-specific findings/evidence
     for f in risk_result.get("findings", []):
@@ -260,7 +275,22 @@ def parse_output(state: FraudInvestigationState) -> dict:
     if not summary_text or not summary_text.strip():
         summary_text = f"Fraud investigation complete. Recommendation: {risk_result['recommendation']}."
 
-    return {
+    customer_id = state.get("customer_id", "")
+    registration = state.get("vehicle_registration", "")
+    gaps = missing_tool_evidence(messages, [
+        ("claimant watchlist check", "check_entity_blacklist", {"entity_type": "Customer", "entity_id": customer_id}),
+        ("vehicle watchlist check", "check_entity_blacklist", {"entity_type": "Vehicle", "entity_id": registration}),
+        ("claim-specific fraud rules", "evaluate_fraud_rules", {
+            "customer_id": customer_id, "vehicle_reg": registration, "policy_number": state.get("policy_number", ""),
+        }),
+        ("claim amount and vehicle valuation comparison", "cross_reference_claim", {
+            "claim_amount": state.get("claim_amount"), "market_value": state.get("market_value"),
+        }),
+    ])
+    if state.get("market_value", 0) <= 0:
+        gaps.append("vehicle valuation is unavailable")
+
+    result = {
         "entity_blacklisted": data["entity_blacklisted"],
         "blacklist_reason": data.get("blacklist_reason", ""),
         "fraud_cases_found": data["fraud_cases_found"],
@@ -275,6 +305,7 @@ def parse_output(state: FraudInvestigationState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
+    return require_evidence(result, "fraud", gaps)
 
 
 # ---------------------------------------------------------------------------

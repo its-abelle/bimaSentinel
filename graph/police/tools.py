@@ -19,7 +19,7 @@ def verify_police_report(report_number: str) -> str:
 
 @tool
 def check_report_date_consistency(report_number: str, incident_date: str) -> str:
-    """Calculate days between the incident date and the report date for a given police report. Determines if the gap is acceptable (<=14 days)."""
+    """Check whether the report was filed zero to fourteen days after the incident date."""
     report = _report_repo.get_by_report_number(report_number)
     if not report:
         return json.dumps({"found": False, "report_number": report_number})
@@ -31,16 +31,13 @@ def check_report_date_consistency(report_number: str, incident_date: str) -> str
         return json.dumps({"found": True, "report_number": report_number, "error": "Invalid date format"})
 
     days = (rep_date - inc_date).days
-    if days < 0:
-        days = 0
-
     return json.dumps({
         "found": True,
         "report_number": report_number,
         "incident_date": incident_date,
         "report_date": report["report_date"],
         "days_between": days,
-        "acceptable": days <= 14,
+        "acceptable": 0 <= days <= 14,
     })
 
 

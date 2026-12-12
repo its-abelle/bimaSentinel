@@ -6,6 +6,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
+from graph.evidence import matching_evidence_messages, missing_tool_evidence, require_evidence
 from graph.investigation_limits import should_run_tools
 from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.customer.state import CustomerOutputState
@@ -248,7 +249,7 @@ def _extract_tool_data(messages: list) -> dict:
 
 
 def parse_output(state: CustomerHistoryState) -> dict:
-    messages = state.get("messages", [])
+    messages = matching_evidence_messages(state.get("messages", []), {"customer_id": state.get("customer_id")})
 
     # 1. Extract all deterministic data from tool messages
     data = _extract_tool_data(messages)
@@ -308,7 +309,14 @@ def parse_output(state: CustomerHistoryState) -> dict:
     if not summary_text or not summary_text.strip():
         summary_text = f"Customer history investigation complete. Recommendation: {risk_result['recommendation']}."
 
-    return {
+    customer = {"customer_id": state.get("customer_id", "")}
+    gaps = missing_tool_evidence(messages, [
+        ("customer register lookup", "lookup_customer", {"found": True, **customer}),
+        ("claim history check", "check_customer_claims", customer),
+        ("customer verification status", "check_kyc_status", customer),
+    ])
+
+    result = {
         "customer_found": data["customer_found"],
         "full_name": data["full_name"],
         "id_number": data["id_number"],
@@ -335,6 +343,7 @@ def parse_output(state: CustomerHistoryState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
+    return require_evidence(result, "customer", gaps)
 
 
 # ---------------------------------------------------------------------------

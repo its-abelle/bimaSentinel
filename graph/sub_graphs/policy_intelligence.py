@@ -5,6 +5,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
+from graph.evidence import matching_evidence_messages, missing_tool_evidence, record_date, require_evidence, tool_result
 from graph.investigation_limits import should_run_tools
 from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.policy.state import PolicyOutputState
@@ -53,6 +54,7 @@ When you have all the evidence, call `calculate_policy_risk` to produce the fina
 class PolicyIntelligenceState(TypedDict):
     policy_number: str
     customer_id: str
+    incident_date: str
     vehicle_registration: str
 
     messages: Annotated[list, operator.add]
@@ -239,7 +241,7 @@ def _extract_tool_data(messages: list) -> dict:
 
 
 def parse_output(state: PolicyIntelligenceState) -> dict:
-    messages = state.get("messages", [])
+    messages = matching_evidence_messages(state.get("messages", []), {"policy_number": state.get("policy_number")})
 
     # 1. Extract all deterministic data from tool messages
     data = _extract_tool_data(messages)
@@ -294,7 +296,27 @@ def parse_output(state: PolicyIntelligenceState) -> dict:
     if not summary_text or not summary_text.strip():
         summary_text = f"Policy investigation complete. Recommendation: {risk_result['recommendation']}."
 
-    return {
+    policy = {"policy_number": state.get("policy_number", "")}
+    gaps = missing_tool_evidence(messages, [
+        ("vehicle-to-policy coverage check", "check_policy_coverage", {
+            **policy, "vehicle_registration": state.get("vehicle_registration", ""),
+        }),
+        ("premium record check", "check_policy_payment", policy),
+    ])
+    record = tool_result(messages, "lookup_policy", {"found": True, **policy})
+    if record is None:
+        gaps.append("policy register lookup")
+    else:
+        if record.get("policy_holder_id") != state.get("customer_id"):
+            gaps.append("policyholder differs from claimant; verify authority to claim")
+        start, end = record_date(record.get("start_date")), record_date(record.get("end_date"))
+        loss = record_date(state.get("incident_date"))
+        if start is None or end is None or loss is None or start > end:
+            gaps.append("policy period or loss date is unavailable")
+        elif not start <= loss <= end:
+            gaps.append(f"loss date {loss} falls outside the policy term {start} to {end}")
+
+    result = {
         "policy_found": data["policy_found"],
         "policy_type": data["policy_type"],
         "policy_status": data["policy_status"],
@@ -319,6 +341,7 @@ def parse_output(state: PolicyIntelligenceState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
+    return require_evidence(result, "policy", gaps)
 
 
 # ---------------------------------------------------------------------------

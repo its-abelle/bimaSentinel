@@ -15,7 +15,7 @@ _blacklist_repo = EntityBlacklistRepository()
 @tool
 def check_entity_blacklist(entity_type: str, entity_id: str) -> str:
     """Check whether a customer, vehicle, or garage is on the fraud blacklist. Returns blacklist status and reason if found."""
-    entry = _blacklist_repo.is_blacklisted(entity_id)
+    entry = _blacklist_repo.is_blacklisted(entity_id, entity_type)
     if not entry:
         return json.dumps({
             "blacklisted": False,
@@ -33,79 +33,27 @@ def check_entity_blacklist(entity_type: str, entity_id: str) -> str:
 
 @tool
 def evaluate_fraud_rules(customer_id: str, vehicle_reg: str, policy_number: str) -> str:
-    """Evaluate all fraud rules against a claim's context. Returns matching rules, total weight, and match descriptions."""
+    """Evaluate the rules supported by available claim history and report the remaining rules."""
     all_rules = _fraud_rule_repo.get_all_rules()
-    matching = []
-    total_weight = 0
-
-    # Check for prior fraud cases on the customer
     customer_cases = _fraud_case_repo.get_by_entity(customer_id, "Customer")
-    customer_confirmed = [c for c in customer_cases if c.get("status") == "Confirmed"]
 
-    # Check for vehicle fraud cases
-    vehicle_cases = _fraud_case_repo.get_by_entity(vehicle_reg, "Vehicle")
-    vehicle_confirmed = [c for c in vehicle_cases if c.get("status") == "Confirmed"]
-
-    # Check for garage linked to policy via vehicle — look up policy's vehicle
-    policy_cases = _fraud_case_repo.get_by_entity(policy_number, "Policy")
-
-    for rule in all_rules:
-        matched = False
-        rule_id = rule["rule_id"]
-
-        # FR-001: Claim filed near policy inception — simulated check
-        if rule_id == "FR-001":
-            matched = False  # Would check policy start date vs claim date
-
-        # FR-002: Multiple claims same period
-        if rule_id == "FR-002":
-            if len(customer_cases) + len(vehicle_cases) >= 2:
-                matched = True
-
-        # FR-003: Vehicle stolen shortly after cover
-        if rule_id == "FR-003":
-            matched = False  # Would check theft date vs policy start
-
-        # FR-004: Claim amount anomaly — checked separately in cross_reference_claim
-        if rule_id == "FR-004":
-            matched = False  # Handled by cross_reference_claim tool
-
-        # FR-005: Recent ownership change
-        if rule_id == "FR-005":
-            matched = False  # Would check ownership transfer dates
-
-        # FR-006: Witness inconsistency
-        if rule_id == "FR-006":
-            matched = False  # Would compare witness statements
-
-        # FR-007: Garage linked to fraud
-        if rule_id == "FR-007":
-            garage_cases = _fraud_case_repo.get_by_entity_type("Garage")
-            if any(g.get("status") in ("Confirmed", "Suspected") for g in garage_cases):
-                matched = True
-
-        # FR-008: Customer known to fraud unit
-        if rule_id == "FR-008":
-            if len(customer_confirmed) > 0:
-                matched = True
-
-        # FR-009: Vehicle previously written off
-        if rule_id == "FR-009":
-            if len(vehicle_confirmed) > 0:
-                matched = True
-
-        # FR-010: Overnight accident
-        if rule_id == "FR-010":
-            matched = False  # Would check accident time
-
-        if matched:
-            matching.append(rule)
-            total_weight += rule["weight"]
-
+    # This source supports confirmed customer history. The remaining rules need
+    # incident timestamps, a claim-linked garage, or additional records.
+    evaluated = {"FR-008"}
+    matching = [
+        rule for rule in all_rules
+        if rule["rule_id"] in evaluated and any(case.get("status") == "Confirmed" for case in customer_cases)
+    ]
     return json.dumps({
+        "customer_id": customer_id,
+        "vehicle_reg": vehicle_reg,
+        "policy_number": policy_number,
         "matching_rules_count": len(matching),
-        "total_rule_weight": total_weight,
+        "total_rule_weight": sum(rule["weight"] for rule in matching),
         "matching_rules": matching,
+        "not_evaluated_rule_ids": [
+            rule["rule_id"] for rule in all_rules if rule["rule_id"] not in evaluated
+        ],
     })
 
 

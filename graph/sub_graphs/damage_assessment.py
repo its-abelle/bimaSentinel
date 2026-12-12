@@ -5,6 +5,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
+from graph.evidence import matching_evidence_messages, record_date, require_evidence, tool_result
 from graph.investigation_limits import should_run_tools
 from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.damage.state import DamageOutputState
@@ -51,6 +52,7 @@ When you have all the evidence, call `calculate_damage_risk` to produce the fina
 
 
 class DamageAssessmentState(TypedDict):
+    incident_date: str
     vehicle_registration: str
     market_value: float
     damage_description: str
@@ -231,7 +233,7 @@ def _extract_tool_data(messages: list) -> dict:
 
 
 def parse_output(state: DamageAssessmentState) -> dict:
-    messages = state.get("messages", [])
+    messages = matching_evidence_messages(state.get("messages", []), {"registration_number": state.get("vehicle_registration")})
 
     # 1. Extract all deterministic data from tool messages
     data = _extract_tool_data(messages)
@@ -288,7 +290,21 @@ def parse_output(state: DamageAssessmentState) -> dict:
     if not summary_text or not summary_text.strip():
         summary_text = f"Damage assessment complete. Recommendation: {risk_result['recommendation']}."
 
-    return {
+    quote = tool_result(messages, "estimate_repair_cost", {
+        "found": True, "registration_number": state.get("vehicle_registration", ""),
+    })
+    gaps = []
+    if quote is None or not quote.get("estimated_cost", 0) > 0:
+        gaps.append("repair estimate for the claimed vehicle")
+    else:
+        quote_date = record_date(quote.get("assessment_date"))
+        incident_date = record_date(state.get("incident_date"))
+        if quote_date is None or incident_date is None or quote_date < incident_date:
+            gaps.append("repair estimate date could not be linked to this incident")
+    if state.get("market_value", 0) <= 0:
+        gaps.append("vehicle valuation for the repair comparison")
+
+    result = {
         "damage_assessed": data["repair_estimate_found"] or data["severity_assessed"],
         "severity": data["severity"],
         "estimated_repair_cost": data["estimated_repair_cost"],
@@ -310,6 +326,7 @@ def parse_output(state: DamageAssessmentState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
+    return require_evidence(result, "damage", gaps)
 
 
 # ---------------------------------------------------------------------------

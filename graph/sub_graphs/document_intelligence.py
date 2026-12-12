@@ -5,6 +5,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
+from graph.evidence import require_evidence, tool_result
 from graph.investigation_limits import should_run_tools
 from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.document.state import DocumentOutputState
@@ -14,7 +15,8 @@ from graph.document.tools import (
     check_claimant_name_consistency,
     identify_missing_documents,
     analyze_document_image,
-    calculate_document_risk,
+    document_type_label,
+    missing_document_types,
 )
 from graph.document.risk import compute_risk_score, compute_confidence, build_findings_and_evidence
 
@@ -33,14 +35,13 @@ You must investigate the following areas systematically:
 2. **Document Expiry** — For documents that have an issue/incident date (e.g. Police Abstract, P50 Form), call `check_document_expiry` to ensure the document is within its valid age limit.
 3. **Name Consistency** — Call `check_claimant_name_consistency` with ALL submitted documents (pass as JSON string) to compare name fields across documents.
 4. **Missing Documents** — Call `identify_missing_documents` with the list of submitted documents and the claim type to determine which required documents are absent.
-5. **Vision Analysis** — If uploaded_document_paths are provided, call `analyze_document_image` for each uploaded document image using its doc_type to verify authenticity and extract details. For damage photos, the damage assessment sub-graph handles vision analysis — do not call analyze_document_image on damage photos.
-6. **Final Risk Assessment** — After gathering all evidence, call `calculate_document_risk` with ALL findings to obtain the risk score, risk level, and recommendation.
+5. **Vision Analysis** — Call `analyze_document_image` on document images to extract visible details. Leave damage photos to the damage assessment check.
+6. **Finish** — Return after gathering the available evidence. The application computes the risk result from the recorded evidence.
 
 For each document submitted, extract key identifying fields from its `fields` dict using the field names listed in the document data itself.
 
 Follow this order. Do not skip steps.
 Do not assume any information — rely exclusively on tool outputs.
-When you have all the evidence, call `calculate_document_risk` to produce the final assessment.
 """
 
 # ---------------------------------------------------------------------------
@@ -53,6 +54,8 @@ class DocumentIntelligenceState(TypedDict):
     policy_number: str
     vehicle_registration: str
     documents_submitted: list
+    received_document_types: list[str]
+    customer_name: str
     uploaded_document_paths: list[str]
     uploaded_document_types: list[str]
 
@@ -89,7 +92,6 @@ _document_tools = [
     check_claimant_name_consistency,
     identify_missing_documents,
     analyze_document_image,
-    calculate_document_risk,
 ]
 
 _document_tool_map = {t.name: t for t in _document_tools}
@@ -106,13 +108,14 @@ def initialize(state: DocumentIntelligenceState) -> dict:
     image_paths = state.get("uploaded_document_paths", [])
     image_types = state.get("uploaded_document_types", [])
     vision_note = ""
-    pairs = ", ".join(f"{kind}: {path}" for kind, path in zip(image_types, image_paths) if kind != "damage_photo")
+    pairs = ", ".join(f"{document_type_label(kind)}: {path}" for kind, path in zip(image_types, image_paths) if kind != "damage_photo")
     if pairs:
         vision_note = f"\n\nUploaded document images available for vision analysis:\n{pairs}\nCall `analyze_document_image` for each image path."
 
     instruction = (
         f"Conduct a full document investigation for customer **{state['customer_id']}** "
         f"under policy **{state['policy_number']}** for vehicle **{state['vehicle_registration']}**.\n\n"
+        f"Claimant name on the claim: {state.get('customer_name') or 'Unavailable'}.\n"
         f"Submitted documents ({len(doc_types)}): {', '.join(doc_types)}\n\n"
         f"Full submitted data:\n{docs_preview}{vision_note}\n\n"
         f"Proceed step by step through all investigation areas."
@@ -169,34 +172,6 @@ def _get_doc_valid_flag(doc_type: str, tool_messages: list) -> bool | None:
     return None
 
 
-def _get_calculated_risk(tool_messages: list) -> dict | None:
-    """Find the calculate_document_risk result from tool messages."""
-    for msg in tool_messages:
-        if not isinstance(msg, ToolMessage):
-            continue
-        if msg.name != "calculate_document_risk":
-            continue
-        try:
-            return json.loads(msg.content)
-        except (json.JSONDecodeError, TypeError, ValueError):
-            continue
-    return None
-
-
-def _get_missing_docs(tool_messages: list) -> list[str]:
-    for msg in tool_messages:
-        if not isinstance(msg, ToolMessage):
-            continue
-        if msg.name != "identify_missing_documents":
-            continue
-        try:
-            content = json.loads(msg.content)
-            return content.get("missing_docs", [])
-        except (json.JSONDecodeError, TypeError, ValueError):
-            continue
-    return []
-
-
 def _get_name_consistency(tool_messages: list) -> bool | None:
     for msg in tool_messages:
         if not isinstance(msg, ToolMessage):
@@ -205,7 +180,8 @@ def _get_name_consistency(tool_messages: list) -> bool | None:
             continue
         try:
             content = json.loads(msg.content)
-            return content.get("consistent")
+            if isinstance(content, dict) and not content.get("error") and content.get("name_count", 0) >= 2:
+                return content.get("consistent")
         except (json.JSONDecodeError, TypeError, ValueError):
             continue
     return None
@@ -282,7 +258,8 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
     name_consistent = _get_name_consistency(tool_msgs)
 
     # 3. Missing docs
-    missing_docs = _get_missing_docs(tool_msgs)
+    received_types = set(state.get("received_document_types", submitted_doc_types))
+    missing_docs = missing_document_types(received_types)
 
     # 4. Expiry
     docs_age_valid = _get_docs_age_valid(tool_msgs)
@@ -295,10 +272,7 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
             document_id_number = _extract_document_id(id_doc_type, documents)
             break
 
-    # 6. Try to get the calculated risk result from tool call
-    risk_result = _get_calculated_risk(tool_msgs)
-
-    # 7. Build data dict for deterministic computation (fallback if LLM skipped the tool)
+    # Compute risk from recorded findings.
     data = {
         "id_valid": id_valid,
         "police_abstract_valid": police_abstract_valid,
@@ -313,8 +287,7 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
         "document_id_number": document_id_number,
     }
 
-    if not risk_result:
-        risk_result = compute_risk_score(data)
+    risk_result = compute_risk_score(data)
 
     # 8. Build findings and evidence
     findings, evidence = build_findings_and_evidence(data)
@@ -358,7 +331,36 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
     if not summary_text or not summary_text.strip():
         summary_text = f"Document verification complete. Recommendation: {risk_result['recommendation']}."
 
-    return {
+    format_checks = {
+        "ID Card": id_valid,
+        "Police Abstract": police_abstract_valid,
+        "P50 Form": p50_valid,
+        "Driving License": license_valid,
+    }
+    gaps = [f"missing attachment: {kind}" for kind in missing_docs]
+    gaps += [f"unverified document: {kind}" for kind, valid in format_checks.items()
+             if kind in received_types and valid is None]
+    if received_types and name_consistent is None:
+        gaps.append("claimant name comparison")
+    if "received_document_types" in state:
+        attachments = zip(state.get("uploaded_document_types", []), state.get("uploaded_document_paths", []))
+        image_checks = {
+            document_type_label(kind)
+            for kind, path in attachments
+            if tool_result(tool_msgs, "analyze_document_image", {
+                "image_path": path,
+                "doc_type": document_type_label(kind),
+                "customer_name": state.get("customer_name", ""),
+                "valid": True,
+                "name_match": True,
+                "completeness": "complete",
+                "suspicious": False,
+            }) is not None
+        }
+        gaps += [f"attachment content requires review: {kind}" for kind in format_checks
+                 if kind in received_types and kind not in image_checks]
+
+    result = {
         "docs_submitted": len(documents),
         "id_valid": id_valid if id_valid is not None else False,
         "police_abstract_valid": police_abstract_valid if police_abstract_valid is not None else False,
@@ -379,6 +381,7 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
+    return require_evidence(result, "document", gaps)
 
 
 # ---------------------------------------------------------------------------

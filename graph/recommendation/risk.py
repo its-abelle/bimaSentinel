@@ -1,59 +1,34 @@
 def generate_recommendation(inputs: dict) -> dict:
+    """Route a claim to a reviewer using the risk results."""
     risk_level = inputs.get("overall_risk_level", "UNKNOWN")
-    risk_score = inputs.get("overall_risk_score", 0)
+    override = inputs.get("override_reason", "")
     confidence = inputs.get("confidence", 0)
-    breakdown = inputs.get("breakdown", {})
 
-    if risk_level not in ("LOW", "MEDIUM", "HIGH", "CRITICAL"):
-        category = "MANUAL_REVIEW"
-        rec = "MANUAL_REVIEW"
-        settlement = 0
-        conditions = ["Verify the missing investigation results before making a decision"]
-        actions = ["Review the incomplete checks"]
-        rationale = inputs.get("override_reason") or "One or more investigation checks did not produce a usable result."
-    elif risk_level == "CRITICAL":
-        category = "REJECT"
-        rec = "REJECT_CLAIM"
-        settlement = 0
+    category = "MANUAL_REVIEW"
+    if risk_level == "LOW":
+        category = "STANDARD_REVIEW"
+        rationale = "The checked records did not trigger elevated risk. An officer should confirm the evidence and policy terms."
+        actions = ["Place in the standard officer queue"]
         conditions = []
-        actions = ["Flag for fraud investigation", "Notify underwriter", "Log in fraud database"]
-        rationale = "Claim rejected due to critical risk assessment."
-    elif risk_level == "HIGH":
-        category = "MANUAL_REVIEW"
-        rec = "MANUAL_REVIEW"
-        settlement = 0
-        conditions = ["Subject to adjuster physical inspection", "Require additional documentation"]
-        actions = ["Assign to senior adjuster", "Schedule physical inspection", "Request police abstract verification"]
-        rationale = "Claim requires manual review by senior adjuster due to high risk indicators."
-    elif risk_level == "MEDIUM":
-        category = "CONDITIONAL_APPROVE"
-        rec = "CONDITIONAL_APPROVE"
-        settlement = risk_score * 10000
-        conditions = ["Subject to excess deduction", "Approved subject to documentation verification"]
-        actions = ["Process with conditions", "Verify all documents before disbursement"]
-        rationale = "Claim approved with conditions. Medium risk factors identified."
+    elif risk_level in ("CRITICAL", "HIGH", "MEDIUM"):
+        rationale = override or f"The assessment found {risk_level.lower()} risk indicators that require officer review."
+        actions = ["Review the flagged evidence and document the decision"]
+        conditions = ["Confirm material findings against their original sources"]
     else:
-        category = "AUTO_APPROVE"
-        rec = "AUTO_APPROVE"
-        settlement = 500000
-        conditions = ["Standard processing"]
-        actions = ["Fast-track settlement", "Notify customer of approval"]
-        rationale = "Low risk claim — eligible for automatic approval and fast-track settlement."
-
-    findings = [f"Final recommendation: {rec}"]
-    evidence = [{"key": "Recommendation Category", "value": category}]
-    confidence_adj = max(confidence, 0.8) if risk_level in ("HIGH", "CRITICAL") else confidence
+        rationale = override or "One or more checks did not provide usable evidence."
+        actions = ["Review the incomplete checks"]
+        conditions = ["Obtain or verify the missing evidence before deciding"]
 
     return {
-        "final_recommendation": rec,
+        "final_recommendation": category,
         "recommendation_category": category,
         "rationale": rationale,
-        "settlement_amount": settlement,
+        "settlement_amount": 0,
         "settlement_currency": "KES",
         "conditions": conditions,
         "actions": actions,
-        "findings": findings,
-        "evidence": evidence,
-        "confidence": confidence_adj,
-        "summary": f"Recommendation: {rec}. Category: {category}. Rationale: {rationale}",
+        "findings": [f"Review routing: {category}"],
+        "evidence": [{"key": "Review routing", "value": category}],
+        "confidence": confidence,
+        "summary": rationale,
     }
