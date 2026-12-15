@@ -96,5 +96,15 @@ export interface CustomerInfo {
 
 export interface DecisionBody {
   decision: "APPROVE" | "REJECT" | "CONDITIONAL"
+  reviewer: string
   notes: string
+}
+
+export interface ClaimEvent {
+  id: number
+  claim_id: string
+  event_type: "investigation_completed" | "decision_recorded" | string
+  actor: string
+  created_at: string
+  payload: Record<string, unknown>
 }

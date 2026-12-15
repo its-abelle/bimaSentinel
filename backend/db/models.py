@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import Boolean, Column, DateTime, Enum, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.sqlite import JSON
@@ -205,6 +205,7 @@ class Claim(Base):
 
     # --- Relations ---
     documents = relationship("Document", back_populates="claim", cascade="all, delete-orphan")
+    events = relationship("ClaimEvent", back_populates="claim", cascade="all, delete-orphan")
 
 
 class Document(Base):
@@ -218,3 +219,18 @@ class Document(Base):
     uploaded_at = Column(DateTime, default=datetime.utcnow)
 
     claim = relationship("Claim", back_populates="documents")
+
+
+class ClaimEvent(Base):
+    """Append-only audit trail of investigation results and officer decisions."""
+
+    __tablename__ = "claim_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    claim_id = Column(String(36), ForeignKey("claims.id"), nullable=False, index=True)
+    event_type = Column(String(50), nullable=False)
+    actor = Column(String(100), nullable=False, default="system")
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC).replace(tzinfo=None))
+    payload = Column(JSON, default=dict)
+
+    claim = relationship("Claim", back_populates="events")

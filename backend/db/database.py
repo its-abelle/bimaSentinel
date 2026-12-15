@@ -22,6 +22,7 @@ async def get_db():
 
 async def init_db():
     async with engine.begin() as conn:
+        # Adds missing tables, such as claim_events, to older databases.
         await conn.run_sync(Base.metadata.create_all)
         columns = await conn.run_sync(lambda sync_conn: inspect(sync_conn).get_columns("claims"))
         column_names = {column["name"] for column in columns}

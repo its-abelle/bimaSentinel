@@ -1,8 +1,8 @@
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import { Loader2 } from "lucide-react"
-import type { ClaimResponse, DecisionBody } from "@/types/claim"
+import type { ClaimEvent, ClaimResponse, DecisionBody } from "@/types/claim"
 import { claimDate, decisionLabels, recommendationLabels } from "@/lib/claimLabels"
-import { makeDecision } from "@/lib/api"
+import { getClaimEvents, makeDecision } from "@/lib/api"
 import RiskBadge from "@/components/dashboard/RiskBadge"
 
 const choices = [
@@ -11,19 +11,81 @@ const choices = [
   ["REJECT", "Reject"],
 ] as const
 
+const MIN_NOTES = 20
+
+// Mirrors the backend rule in backend/routers/dashboard.py.
+function notesRequired(decision: DecisionBody["decision"] | "", claim: ClaimResponse) {
+  if (!decision) return false
+  const risk = claim.overall_risk_level || "UNKNOWN"
+  return decision === "REJECT"
+    || (decision === "APPROVE" && claim.final_recommendation === "MANUAL_REVIEW")
+    || ["UNKNOWN", "HIGH", "CRITICAL"].includes(risk)
+}
+
+function eventSummary(event: ClaimEvent) {
+  const payload = event.payload
+  if (event.event_type === "investigation_completed") {
+    const recommendation = String(payload.recommendation ?? "")
+    return `Investigation completed: ${recommendationLabels[recommendation] || recommendation || "no routing"}, ${String(payload.overall_risk_level || "unknown").toLowerCase()} risk`
+  }
+  if (event.event_type === "decision_recorded") {
+    const decision = String(payload.decision ?? "")
+    return `Decision recorded: ${decisionLabels[decision] || decision}`
+  }
+  return event.event_type.replace(/_/g, " ")
+}
+
+function Timeline({ claim }: { claim: ClaimResponse }) {
+  const [events, setEvents] = useState<ClaimEvent[] | null>(null)
+  const [error, setError] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    getClaimEvents(claim.id)
+      .then((items) => { if (active) { setEvents(items); setError(false) } })
+      .catch(() => { if (active) setError(true) })
+    return () => { active = false }
+  }, [claim.id, claim.status, claim.human_decision])
+
+  return (
+    <div className="border-t border-border p-5">
+      <h3 className="text-sm font-semibold">Audit trail</h3>
+      {error ? <p role="alert" className="mt-2 text-sm text-negative">Could not load the audit trail.</p>
+        : events === null ? <p className="mt-2 text-sm text-text-secondary">Loading…</p>
+        : events.length === 0 ? <p className="mt-2 text-sm text-text-secondary">No events recorded yet.</p>
+        : (
+          <ol className="mt-3 space-y-3 border-l border-border pl-4 text-sm">
+            {events.map((event) => (
+              <li key={event.id}>
+                <p className="font-medium">{eventSummary(event)}</p>
+                <p className="text-xs text-text-secondary">{event.actor} · {claimDate(event.created_at)}</p>
+                {typeof event.payload.notes === "string" && event.payload.notes && (
+                  <p className="mt-1 whitespace-pre-wrap text-text-secondary">{event.payload.notes}</p>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+    </div>
+  )
+}
+
 export default function RecommendationCard({ claim, onDecided }: { claim: ClaimResponse; onDecided: () => Promise<void> }) {
   const [choice, setChoice] = useState<DecisionBody["decision"] | "">("")
   const [notes, setNotes] = useState("")
+  const [reviewer, setReviewer] = useState("")
+  const needsNotes = notesRequired(choice, claim)
+  const notesShort = needsNotes && notes.trim().length < MIN_NOTES
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!choice || saving) return
+    if (!choice || saving || notesShort || reviewer.trim().length < 2) return
     setSaving(true)
     setError("")
     try {
-      await makeDecision(claim.id, { decision: choice, notes: notes.trim() })
+      await makeDecision(claim.id, { decision: choice, reviewer: reviewer.trim(), notes: notes.trim() })
       await onDecided()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not record the decision.")
@@ -67,17 +129,29 @@ export default function RecommendationCard({ claim, onDecided }: { claim: ClaimR
             ))}
           </fieldset>
           <label className="block text-sm font-medium">
-            Notes <span className="font-normal text-text-secondary">(optional)</span>
-            <textarea value={notes} onChange={(event) => setNotes(event.target.value)} disabled={saving}
+            Reviewer name
+            <input value={reviewer} onChange={(event) => setReviewer(event.target.value)} disabled={saving} required minLength={2} maxLength={100}
+              autoComplete="name" className="mt-1.5 w-full rounded-md border border-border p-2.5 font-normal" />
+          </label>
+          <label className="block text-sm font-medium">
+            Notes <span className="font-normal text-text-secondary">{needsNotes ? `(required, at least ${MIN_NOTES} characters)` : "(optional)"}</span>
+            <textarea value={notes} onChange={(event) => setNotes(event.target.value)} disabled={saving} required={needsNotes}
+              aria-describedby={needsNotes ? "notes-hint" : undefined}
               className="mt-1.5 w-full rounded-md border border-border p-2.5 font-normal" rows={3} />
+            {needsNotes && (
+              <span id="notes-hint" className="mt-1 block text-xs font-normal text-text-secondary">
+                Explain the evidence behind this decision. {notes.trim().length}/{MIN_NOTES}
+              </span>
+            )}
           </label>
           {error && <p role="alert" className="text-sm text-negative">{error}</p>}
-          <button type="submit" disabled={saving || !choice}
+          <button type="submit" disabled={saving || !choice || notesShort || reviewer.trim().length < 2}
             className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-white hover:bg-primary-light disabled:opacity-50">
             {saving && <Loader2 size={16} className="animate-spin" />} {saving ? "Recording…" : "Record final decision"}
           </button>
         </form>
       )}
+      <Timeline claim={claim} />
     </section>
   )
 }

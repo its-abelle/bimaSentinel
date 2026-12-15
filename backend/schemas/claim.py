@@ -100,4 +100,21 @@ class ClaimListSummary(BaseModel):
 
 class DecisionCreate(BaseModel):
     decision: str = Field(..., pattern=r"^(APPROVE|REJECT|CONDITIONAL)$")
+    reviewer: str = Field(..., min_length=2, max_length=100)
     notes: str = ""
+
+    @field_validator("reviewer", "notes", mode="before")
+    @classmethod
+    def strip_text(cls, v: str) -> str:
+        return v.strip() if isinstance(v, str) else v
+
+
+class ClaimEventResponse(BaseModel):
+    id: int
+    claim_id: str
+    event_type: str
+    actor: str
+    created_at: datetime
+    payload: dict[str, Any]
+
+    model_config = {"from_attributes": True}

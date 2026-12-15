@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from backend.config import settings
 from backend.db import database as database_module
 from backend.db.database import Base
-from backend.db.models import Claim
+from backend.db.models import Claim, ClaimEvent
 from backend.main import app
 from backend.routers import documents, investigation
 from backend.services import agent_service, sms_service
@@ -145,12 +145,20 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.graph.calls), 1)
 
         decision_path = f"/api/dashboard/claims/{claim_id}/decision"
-        decision = {"decision": "REJECT", "notes": "Reviewed the supporting evidence"}
+        decision = {"decision": "REJECT", "reviewer": "Synthetic Officer", "notes": "Reviewed the supporting evidence"}
         for _ in range(2):
             saved = await self.client.post(decision_path, json=decision)
             self.assertEqual(saved.status_code, 200, saved.text)
-        conflict = await self.client.post(decision_path, json={"decision": "APPROVE"})
+        conflict = await self.client.post(decision_path, json={"decision": "APPROVE", "reviewer": "Synthetic Officer"})
         self.assertEqual(conflict.status_code, 409)
+        events = (await self.client.get(f"{path}/events")).json()
+        self.assertEqual([event["event_type"] for event in events], ["investigation_completed", "decision_recorded"])
+        completed, decided = events
+        self.assertEqual(completed["actor"], "system")
+        self.assertEqual(completed["payload"]["recommendation"], "AUTO_APPROVE")
+        self.assertEqual(completed["payload"]["overall_risk_level"], "LOW")
+        self.assertEqual(decided["actor"], "Synthetic Officer")
+        self.assertEqual(decided["payload"]["decision"], "REJECT")
         self.assertEqual(self.dispatch.await_count, 2)
         self.assertIn("rejected", self.dispatch.await_args.args[1])
         self.assertEqual((await self.client.get(path)).json()["human_decision"], "REJECT")
@@ -228,9 +236,55 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get(path)).json()["status"], "stopped")
         self.assertTrue(any("model request limit" in event for event in run.events))
 
+    async def completed_claim(self, recommendation: str, risk_level: str) -> str:
+        claim_id = await self.create_claim()
+        async with self.sessions() as session:
+            claim = await session.get(Claim, claim_id)
+            claim.status = "completed"
+            claim.final_recommendation = recommendation
+            claim.overall_risk_level = risk_level
+            await session.commit()
+        return claim_id
+
+    async def test_decisions_need_a_reviewer_and_justified_notes(self):
+        short = "Looks fine"
+        justified = "Checked the abstract, P50 and repair quote."
+        cases = [
+            ("REJECT", "STANDARD_REVIEW", "LOW", short, 422),
+            ("APPROVE", "MANUAL_REVIEW", "MEDIUM", short, 422),
+            ("CONDITIONAL", "MANUAL_REVIEW", "HIGH", short, 422),
+            ("APPROVE", "MANUAL_REVIEW", "UNKNOWN", "", 422),
+            ("CONDITIONAL", "MANUAL_REVIEW", "CRITICAL", justified, 200),
+            ("APPROVE", "STANDARD_REVIEW", "LOW", "", 200),
+            ("CONDITIONAL", "MANUAL_REVIEW", "MEDIUM", short, 200),
+        ]
+        for decision, recommendation, risk_level, notes, expected in cases:
+            with self.subTest(decision=decision, recommendation=recommendation, risk_level=risk_level):
+                claim_id = await self.create_claim_for(recommendation, risk_level)
+                path = f"/api/dashboard/claims/{claim_id}/decision"
+                response = await self.client.post(path, json={
+                    "decision": decision, "reviewer": "Synthetic Officer", "notes": notes,
+                })
+                self.assertEqual(response.status_code, expected, response.text)
+                events = (await self.client.get(f"/api/claims/{claim_id}/events")).json()
+                self.assertEqual(len(events), 1 if expected == 200 else 0)
+                status = (await self.client.get(f"/api/claims/{claim_id}")).json()["status"]
+                self.assertEqual(status, "finalized" if expected == 200 else "completed")
+
+        claim_id = await self.create_claim_for("STANDARD_REVIEW", "LOW")
+        anonymous = await self.client.post(f"/api/dashboard/claims/{claim_id}/decision", json={"decision": "APPROVE"})
+        self.assertEqual(anonymous.status_code, 422)
+        blank = await self.client.post(f"/api/dashboard/claims/{claim_id}/decision",
+                                       json={"decision": "APPROVE", "reviewer": "  "})
+        self.assertEqual(blank.status_code, 422)
+        self.assertEqual((await self.client.get("/api/claims/missing/events")).status_code, 404)
+
+    create_claim_for = completed_claim
+
     async def test_startup_upgrades_older_claims_database(self):
         claim_id = await self.create_claim()
         async with self.engine.begin() as connection:
+            await connection.execute(text("DROP TABLE claim_events"))
             await connection.execute(text("ALTER TABLE claims DROP COLUMN document_id_number"))
             await connection.execute(text("ALTER TABLE claims DROP COLUMN investigation_id"))
 
@@ -243,3 +297,6 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
             self.assertEqual(claim.vehicle_registration, "KAA 001A")
             self.assertEqual(claim.document_id_number, "")
             self.assertIsNone(claim.investigation_id)
+            session.add(ClaimEvent(claim_id=claim_id, event_type="decision_recorded", actor="Synthetic Officer"))
+            await session.commit()
+        self.assertEqual(len((await self.client.get(f"/api/claims/{claim_id}/events")).json()), 1)

@@ -13,7 +13,7 @@ from typing import cast
 from sqlalchemy import select, update
 
 from backend.db.database import async_session
-from backend.db.models import Claim
+from backend.db.models import Claim, ClaimEvent
 from graph.investigation_limits import (
     InvestigationBudget,
     InvestigationCancelled,
@@ -234,6 +234,18 @@ async def run_investigation(claim: dict) -> AsyncGenerator[str, None]:
             return
         _update_claim_from_state(db_claim, cast(MainState, final_state))
         db_claim.status = "completed"
+        session.add(ClaimEvent(
+            claim_id=claim_id,
+            event_type="investigation_completed",
+            actor="system",
+            payload={
+                "investigation_id": claim.get("investigation_id"),
+                "recommendation": final_state.get("final_recommendation", ""),
+                "overall_risk_level": final_state.get("overall_risk_level", ""),
+                "overall_risk_score": final_state.get("overall_risk_score", 0),
+                "breakdown": final_state.get("breakdown", {}),
+            },
+        ))
         await session.commit()
 
     yield _sse("complete", {"claim_id": claim_id, "status": "completed"})

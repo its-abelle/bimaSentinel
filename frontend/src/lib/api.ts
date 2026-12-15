@@ -1,4 +1,4 @@
-import type { ClaimCreate, ClaimResponse, ClaimSummary, CustomerInfo, DecisionBody } from "@/types/claim"
+import type { ClaimCreate, ClaimEvent, ClaimResponse, ClaimSummary, CustomerInfo, DecisionBody } from "@/types/claim"
 
 const BASE = "/api"
 
@@ -53,6 +53,10 @@ export function makeDecision(claimId: string, data: DecisionBody): Promise<{ cla
     method: "POST",
     body: JSON.stringify(data),
   })
+}
+
+export function getClaimEvents(claimId: string): Promise<ClaimEvent[]> {
+  return request(`/claims/${claimId}/events`)
 }
 
 export function dashboardClaims(): Promise<ClaimSummary[]> {
