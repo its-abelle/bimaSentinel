@@ -1,4 +1,7 @@
 import json
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -6,11 +9,21 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, ToolMessage
 from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 
 from graph.document.tools import analyze_document_image, read_pdf_document
 from graph.investigation_limits import InvestigationBudget, active_budget
-from graph.pdf import MAX_VISION_PAGES, extract_pdf_text
+from graph import pdf as graph_pdf
+from graph.pdf import (
+    MAX_PAGE_CHARS,
+    MAX_PDF_BYTES,
+    MAX_PDF_PAGES,
+    MAX_TOTAL_CHARS,
+    MAX_VISION_PAGES,
+    PdfUnavailable,
+    extract_pdf_text,
+    render_pdf_pages,
+)
 from graph.sub_graphs import document_intelligence
 from graph.vision import analyze_image
 
@@ -137,3 +150,105 @@ class PdfEvidenceTests(TestCase):
         self.assertTrue(any("text read from 2 of 2 page(s)" in finding for finding in result["findings"]))
         cited = next(item for item in result["evidence"] if item["source"] == "analyze_document_image")
         self.assertEqual((cited["domain"], cited["status"]), ("document", "checked"))
+
+
+def write_declared_page_count(path: Path, declared: int) -> Path:
+    """A one-page PDF whose page tree claims `declared` pages."""
+    writer = PdfWriter()
+    writer.add_blank_page(612, 792)
+    writer._root_object["/Pages"].get_object()[NameObject("/Count")] = NumberObject(declared)
+    writer.write(path)
+    return path
+
+
+class PdfLimitTests(TestCase):
+    """Untrusted PDFs are parsed in a killable worker and never crash the service."""
+
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+
+    def test_page_count_is_checked_before_extraction(self):
+        claimed = write_declared_page_count(self.folder / "claimed.pdf", 100_000)
+        result = extract_pdf_text(claimed)
+        self.assertEqual(result["status"], "too_large")
+        self.assertEqual(result["page_count"], 100_000)
+        self.assertNotIn("pages", result)
+        too_many = write_pdf(self.folder / "long.pdf", ["Synthetic page"] * (MAX_PDF_PAGES + 1))
+        self.assertEqual(extract_pdf_text(too_many)["status"], "too_large")
+        with self.assertRaises(PdfUnavailable) as raised:
+            render_pdf_pages(too_many)
+        self.assertEqual(raised.exception.result["status"], "too_large")
+
+    def test_garbage_and_oversized_files_are_unavailable(self):
+        garbage = self.folder / "garbage.pdf"
+        garbage.write_bytes(b"%PDF-1.7\n" + bytes(range(256)) * 64)
+        result = extract_pdf_text(garbage)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("error", result)
+        with self.assertRaises(PdfUnavailable):
+            render_pdf_pages(garbage)
+        huge = self.folder / "huge.pdf"
+        with huge.open("wb") as handle:
+            handle.truncate(MAX_PDF_BYTES + 1)
+        self.assertEqual(extract_pdf_text(huge)["status"], "too_large")
+        self.assertEqual(extract_pdf_text(self.folder / "absent.pdf")["status"], "unavailable")
+
+    def test_worker_is_killed_at_the_time_limit(self):
+        path = write_pdf(self.folder / "slow.pdf", ["Synthetic text"])
+        with patch.object(graph_pdf, "PDF_TIMEOUT_SECONDS", 0.01), self.assertLogs("pyrmyd", "WARNING"):
+            result = extract_pdf_text(path)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("exceeded", result["error"])
+
+    def test_memory_limit_stops_the_worker(self):
+        path = write_pdf(self.folder / "small.pdf", ["Synthetic text"])
+        with patch.object(graph_pdf, "PDF_MEMORY_BYTES", 16 * 1024 * 1024):
+            result = extract_pdf_text(path)
+        self.assertEqual(result["status"], "too_large")
+        self.assertIn("memory", result["error"])
+
+    def test_characters_are_capped_while_extracting(self):
+        path = write_pdf(self.folder / "wordy.pdf", ["W" * 9000] * 8)
+        result = extract_pdf_text(path)
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(result["truncated"])
+        self.assertTrue(all(len(page["text"]) <= MAX_PAGE_CHARS for page in result["pages"]))
+        self.assertLessEqual(sum(len(page["text"]) for page in result["pages"]), MAX_TOTAL_CHARS)
+        self.assertLess(result["pages_read"], result["page_count"])
+
+    def test_pdf_work_is_serialized(self):
+        path = write_pdf(self.folder / "shared.pdf", ["Synthetic text"])
+        running, peak, guard = 0, 0, threading.Lock()
+        popen = subprocess.Popen
+
+        class Tracked(popen):
+            def communicate(self, *args, **kwargs):
+                nonlocal running, peak
+                with guard:
+                    running += 1
+                    peak = max(peak, running)
+                try:
+                    return super().communicate(*args, **kwargs)
+                finally:
+                    with guard:
+                        running -= 1
+
+        with patch.object(graph_pdf.subprocess, "Popen", Tracked), ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(lambda _: extract_pdf_text(path), range(4)))
+        self.assertEqual(peak, 1)
+        self.assertTrue(all(result["status"] == "ok" for result in results))
+
+    def test_unreadable_pdf_makes_the_document_check_a_gap(self):
+        garbage = self.folder / "garbage.pdf"
+        garbage.write_bytes(b"%PDF-1.7\nnot a real document")
+        budget = InvestigationBudget(allowed_image_paths=frozenset({garbage.resolve()}))
+        token = active_budget.set(budget)
+        self.addCleanup(active_budget.reset, token)
+        with patch("graph.vision.ChatGroq") as provider:
+            result = json.loads(analyze_document_image.invoke({
+                "image_path": str(garbage), "doc_type": "Police Abstract", "customer_name": "Synthetic Claimant",
+            }))
+        provider.assert_not_called()
+        self.assertIn("error", result)

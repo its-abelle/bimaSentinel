@@ -15,7 +15,7 @@ from graph.investigation_limits import (
     reserve_model_attempt,
 )
 from graph.logging import logger
-from graph.pdf import MAX_VISION_PAGES, is_pdf, render_pdf_pages
+from graph.pdf import MAX_VISION_PAGES, PdfUnavailable, is_pdf, render_pdf_pages
 
 VISION_MODEL = "qwen/qwen3.6-27b"
 
@@ -73,6 +73,8 @@ def analyze_image(image_path: str, prompt: str) -> str:
 
     except (InvestigationLimitReached, InvestigationCancelled):
         raise
+    except PdfUnavailable as e:
+        return f"Error: PDF {e.result.get('status', 'unavailable')}: {e}"
     except Exception as e:
         logger.error("Vision analysis failed for %s: %s", image_path, e)
         return f"Error analyzing image: {e}"
