@@ -155,6 +155,11 @@ _UPLOAD_DOCUMENT_TYPES = {
 }
 
 
+def document_max_age_days(doc_type: str) -> int | None:
+    entry = _doc_repo.get_by_doc_type(doc_type)
+    return entry["max_age_days"] if entry else None
+
+
 def document_type_label(upload_type: str) -> str:
     return _UPLOAD_DOCUMENT_TYPES.get(upload_type, upload_type)
 

@@ -1,12 +1,13 @@
 import json
 import operator
+from datetime import date
 from pathlib import Path
 from typing import TypedDict, Annotated, Literal
 from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
-from graph.evidence import require_evidence, tool_result
+from graph.evidence import record_date, require_evidence, tool_result
 from graph.investigation_limits import should_run_tools
 from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.pdf import is_pdf
@@ -19,9 +20,13 @@ from graph.document.tools import (
     analyze_document_image,
     read_pdf_document,
     clean_text,
+    document_max_age_days,
     document_type_label,
     missing_document_types,
 )
+
+# Documents issued for the loss itself cannot predate it.
+INCIDENT_DOCUMENTS = ("Police Abstract", "P50 Form")
 from graph.document.risk import compute_risk_score, compute_confidence, build_findings_and_evidence
 
 
@@ -35,12 +40,12 @@ Your role is to conduct a thorough investigation of all documents submitted with
 
 You must investigate the following areas systematically:
 
-1. **Document Format Validation** — For each submitted document, call `validate_document_format` to check the document number format using the document's `doc_type` name (e.g. "ID Card", "Police Abstract", "P50 Form").
-2. **Document Expiry** — For documents that have an issue/incident date (e.g. Police Abstract, P50 Form), call `check_document_expiry` to ensure the document is within its valid age limit.
-3. **Name Consistency** — Call `check_claimant_name_consistency` with ALL submitted documents (pass as JSON string) to compare name fields across documents.
-4. **Missing Documents** — Call `identify_missing_documents` with the list of submitted documents and the claim type to determine which required documents are absent.
-5. **PDF Attachments** — For every PDF attachment, call `read_pdf_document` with its path, document type and the claimant's name. It returns structured fields (name, number, date, flags, supporting pages), not the document text. Validate any document number it returns with `validate_document_format`, and cite the returned page numbers (e.g. "page 2").
-6. **Image Attachments** — Call `analyze_document_image` on every image attachment to extract its fields. Leave damage photos to the damage assessment check.
+1. **PDF Attachments** — For every PDF attachment, call `read_pdf_document` with its path, document type and the claimant's name. It returns structured fields (name, number, date, flags, supporting pages), not the document text. Cite the returned page numbers (e.g. "page 2").
+2. **Image Attachments** — Call `analyze_document_image` on every image attachment to extract its fields. Leave damage photos to the damage assessment check.
+3. **Document Format Validation** — For each submitted document, call `validate_document_format` to check the document number format using the document's `doc_type` name (e.g. "ID Card", "Police Abstract", "P50 Form"). Also validate any document number an attachment returned.
+4. **Document Expiry** — For every Police Abstract and P50 Form attachment, call `check_document_expiry` with the `document_date` returned for that attachment. Each attachment needs its own expiry check.
+5. **Name Consistency** — Call `check_claimant_name_consistency` with ALL submitted documents (pass as JSON string) to compare name fields across documents.
+6. **Missing Documents** — Call `identify_missing_documents` with the list of submitted documents and the claim type to determine which required documents are absent.
 7. **Finish** — Return after gathering the available evidence. The application computes the risk result from the recorded evidence.
 
 For each document submitted, extract key identifying fields from its `fields` dict using the field names listed in the document data itself.
@@ -62,6 +67,8 @@ class DocumentIntelligenceState(TypedDict):
     documents_submitted: list
     received_document_types: list[str]
     customer_name: str
+    incident_date: str
+    police_report_number: str
     uploaded_document_paths: list[str]
     uploaded_document_types: list[str]
 
@@ -277,11 +284,6 @@ def attachment_read(tool_msgs: list, path: str) -> tuple[str, dict] | None:
     return None
 
 
-def attachment_result(tool_msgs: list, path: str) -> dict | None:
-    read = attachment_read(tool_msgs, path)
-    return read[1] if read else None
-
-
 def attachment_issues(analysis: dict, state: DocumentIntelligenceState) -> list[str]:
     """Problems with one attachment, judged from validated fields and checked against the claim in code."""
     issues = []
@@ -296,33 +298,109 @@ def attachment_issues(analysis: dict, state: DocumentIntelligenceState) -> list[
     return issues
 
 
-def _attachment_evidence(state: DocumentIntelligenceState, tool_msgs: list) -> tuple[list[str], list[dict]]:
-    """Record which registered attachments were read, citing PDF pages."""
-    findings, evidence = [], []
+def _normalized_id(value: object) -> str:
+    return "".join(char for char in str(value or "").upper() if char.isalnum())
+
+
+def _claim_document_number(label: str, state: DocumentIntelligenceState) -> str:
+    """The document number the claim itself records for this document type, if any."""
+    if label == "Police Abstract" and state.get("police_report_number"):
+        return state["police_report_number"]
+    return _extract_document_id(label, state.get("documents_submitted", []))
+
+
+def _expiry_result(tool_msgs: list, label: str, document_date: str) -> dict | None:
+    return tool_result(tool_msgs, "check_document_expiry", {"doc_type": label, "document_date": document_date})
+
+
+def _review_attachment(label: str, path: str, analysis: dict, state: DocumentIntelligenceState,
+                       tool_msgs: list) -> tuple[list[str], list[str]]:
+    """Return (conflicts, missing checks) for one attachment, checked against the claim record in code."""
+    issues = attachment_issues(analysis, state)
+    missing = []
+    inspected, page_count = analysis.get("pages_inspected", 0), analysis.get("page_count", 0)
+    if analysis.get("truncated") or not isinstance(inspected, int) or inspected < (page_count or 1):
+        missing.append(f"only {inspected} of {page_count} page(s) inspected")
+    recorded = _claim_document_number(label, state)
+    number = analysis.get("document_number", "")
+    if recorded and number and _normalized_id(recorded) != _normalized_id(number):
+        issues.append("document number differs from the claim")
+    document_date = record_date(analysis.get("document_date"))
+    incident = record_date(state.get("incident_date"))
+    if document_date and document_date > date.today():
+        issues.append("document is dated in the future")
+    if document_date and incident and label in INCIDENT_DOCUMENTS and document_date < incident:
+        issues.append("document is dated before the incident")
+    if document_max_age_days(label) is not None:
+        if document_date is None:
+            missing.append("document date not readable for the expiry check")
+        elif (expiry := _expiry_result(tool_msgs, label, analysis["document_date"])) is None:
+            missing.append("expiry check")
+        elif expiry.get("expired"):
+            issues.append("document has expired")
+    return issues, missing
+
+
+def _conflicting_duplicates(reads: list[tuple[str, str, dict]]) -> list[str]:
+    """Attachments of the same type whose numbers, names or dates disagree."""
+    gaps = []
+    by_type: dict[str, list[tuple[str, dict]]] = {}
+    for label, path, analysis in reads:
+        by_type.setdefault(label, []).append((path, analysis))
+    for label, entries in by_type.items():
+        fields = (
+            ("document_number", _normalized_id),
+            ("extracted_name", _normalized_name),
+            ("document_date", str),
+        )
+        for field, normalize in fields:
+            values = {normalize(analysis.get(field)) for _, analysis in entries if analysis.get(field)}
+            if len(values) > 1:
+                names = ", ".join(Path(path).name for path, _ in entries)
+                gaps.append(f"conflicting {label} attachments ({field.replace('_', ' ')}): {names}")
+    return gaps
+
+
+def _attachment_review(state: DocumentIntelligenceState, tool_msgs: list) -> tuple[list[str], list[dict], list[str]]:
+    """Review every registered document attachment on its own; return findings, evidence and gaps."""
+    findings, evidence, gaps = [], [], []
+    reads = []
     for kind, path in zip(state.get("uploaded_document_types", []), state.get("uploaded_document_paths", [])):
         if kind == "damage_photo":
             continue
         label = document_type_label(kind)
+        name = Path(path).name
         read = attachment_read(tool_msgs, path)
         if read is None:
+            gaps.append(f"attachment not read: {label} ({name})")
+            evidence.append({"key": f"{label} attachment analysis", "value": "not read", "source": None,
+                             "ref": name, "status": "missing"})
             continue
         source, analysis = read
-        pages = _page_list(analysis.get("pages"))
+        reads.append((label, path, analysis))
+        inspected = analysis.get("pages_inspected", 0) if isinstance(analysis.get("pages_inspected"), int) else 0
+        pages = _page_list([page for page in analysis.get("pages") or [] if isinstance(page, int) and page <= inspected])
         cited = f" (page {pages})" if pages else ""
-        issues = attachment_issues(analysis, state)
-        outcome = "consistent" if not issues else "requires review"
+        issues, missing = _review_attachment(label, path, analysis, state, tool_msgs)
+        outcome = "conflict" if issues else "missing" if missing else "checked"
+        verdict = {"checked": "consistent", "conflict": "requires review", "missing": "incomplete"}[outcome]
         coverage = ""
         if is_pdf(path):
             mode = "text" if analysis.get("pdf_mode") == "text" else "rendered pages"
-            coverage = f"{mode} read from {analysis.get('pages_inspected', 0)} of {analysis.get('page_count', 0)} page(s); "
-        detail = "; ".join(issues) or clean_text(analysis.get("reason"))
-        findings.append(f"{label} attachment {coverage}{outcome}{cited}{': ' + detail if detail else ''}")
+            coverage = f"{mode} read from {inspected} of {analysis.get('page_count', 0)} page(s); "
+        detail = "; ".join(issues + missing) or clean_text(analysis.get("reason"))
+        findings.append(f"{label} attachment {coverage}{verdict}{cited}{': ' + detail if detail else ''}")
         evidence.append({
-            "key": f"{label} attachment analysis", "value": f"{coverage}{outcome}{cited}",
-            "source": source,
-            "ref": f"{Path(path).name}{' p. ' + pages if pages else ''}",
-            "status": "checked" if not issues else "conflict",
+            "key": f"{label} attachment analysis", "value": f"{coverage}{verdict}{cited}", "source": source,
+            "ref": f"{name}{' p. ' + pages if pages else ''}", "status": outcome,
         })
+        gaps += [f"{label} attachment {name}: {problem}" for problem in issues + missing]
+    gaps += _conflicting_duplicates(reads)
+    return findings, evidence, gaps
+
+
+def _attachment_evidence(state: DocumentIntelligenceState, tool_msgs: list) -> tuple[list[str], list[dict]]:
+    findings, evidence, _ = _attachment_review(state, tool_msgs)
     return findings, evidence
 
 
@@ -385,7 +463,7 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
         if e not in evidence:
             evidence.append(e)
 
-    findings_from_attachments, evidence_from_attachments = _attachment_evidence(state, tool_msgs)
+    findings_from_attachments, evidence_from_attachments, attachment_gaps = _attachment_review(state, tool_msgs)
     findings.extend(findings_from_attachments)
     evidence.extend(evidence_from_attachments)
 
@@ -433,14 +511,12 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
     if received_types and name_consistent is None:
         gaps.append("claimant name comparison")
     if "received_document_types" in state:
-        attachments = zip(state.get("uploaded_document_types", []), state.get("uploaded_document_paths", []))
-        checked = {
-            document_type_label(kind)
-            for kind, path in attachments
-            if (analysis := attachment_result(tool_msgs, path)) is not None and not attachment_issues(analysis, state)
-        }
+        # Each relevant attachment needs its own complete, consistent reading.
+        gaps += attachment_gaps
+        reviewed = {item["key"].removesuffix(" attachment analysis") for item in evidence_from_attachments
+                    if item["status"] == "checked"}
         gaps += [f"attachment content requires review: {kind}" for kind in format_checks
-                 if kind in received_types and kind not in checked]
+                 if kind in received_types and kind not in reviewed]
 
     result = {
         "docs_submitted": len(documents),

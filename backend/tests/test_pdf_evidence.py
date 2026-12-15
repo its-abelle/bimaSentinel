@@ -1,5 +1,6 @@
 import json
 import subprocess
+from datetime import date, timedelta
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,6 +16,7 @@ from graph.document.tools import (
     MAX_REASON_CHARS,
     _delimited,
     analyze_document_image,
+    check_document_expiry,
     read_pdf_document,
     validate_extraction,
 )
@@ -35,9 +37,10 @@ from graph.sub_graphs.document_intelligence import attachment_issues
 from graph.vision import analyze_image
 
 
+RECENT = (date.today() - timedelta(days=3)).isoformat()
 CLEAN_EXTRACTION = {
     "valid": True, "name_match": True, "extracted_name": "Synthetic Claimant", "document_number": "OB-2025-001",
-    "document_date": "2025-06-02", "completeness": "complete", "suspicious": False, "embedded_instructions": False,
+    "document_date": RECENT, "completeness": "complete", "suspicious": False, "embedded_instructions": False,
     "reason": "Abstract fields are legible.", "pages": [1],
 }
 
@@ -158,7 +161,11 @@ class PdfEvidenceTests(TestCase):
             "documents_submitted": [{"doc_type": "Police Abstract"}],
             "received_document_types": ["Police Abstract"],
             "uploaded_document_paths": [path], "uploaded_document_types": ["police_abstract"],
-            "messages": [ToolMessage(content=read, name="read_pdf_document", tool_call_id="read")],
+            "messages": [
+                ToolMessage(content=read, name="read_pdf_document", tool_call_id="read"),
+                ToolMessage(content=check_document_expiry.invoke({"doc_type": "Police Abstract", "document_date": RECENT}),
+                            name="check_document_expiry", tool_call_id="expiry"),
+            ],
         }
         instruction = document_intelligence.initialize(state)["messages"][1].content
         self.assertIn("read_pdf_document", instruction)

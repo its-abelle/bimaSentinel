@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable
 from contextlib import ExitStack
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -51,6 +52,15 @@ CLEAN_EXTRACTION = {
     "document_date": "", "completeness": "complete", "suspicious": False, "embedded_instructions": False,
     "reason": "Synthetic fixture.", "pages": [1],
 }
+RECENT = (date.today() - timedelta(days=3)).isoformat()
+DATED_TYPES = {"police_abstract": "Police Abstract", "p50_form": "P50 Form"}
+
+
+def fixture_extraction(path: str, prompt: str) -> str:
+    """Vision reply for a synthetic attachment; abstracts and P50 forms carry a recent date."""
+    return json.dumps({**CLEAN_EXTRACTION, "document_date": RECENT if Path(path).stem in DATED_TYPES else ""})
+
+
 PARSERS = {
     "vehicle": vehicle_intelligence,
     "policy": policy_intelligence,
@@ -251,12 +261,14 @@ class AgentEvidenceTests(TestCase):
             ] + [
                 ("analyze_document_image", {"doc_type": kind, "image_path": path, "customer_name": CLAIM["customer_name"]})
                 for (kind, _, _), path in zip(DOCUMENTS, IMAGE_PATHS, strict=True)
+            ] + [
+                ("check_document_expiry", {"doc_type": label, "document_date": RECENT}) for label in DATED_TYPES.values()
             ] + [("check_claimant_name_consistency", {"documents": json.dumps(DOCUMENT_RECORDS)})],
         }
         with ExitStack() as mocks:
             for domain, plan in plans.items():
                 mocks.enter_context(patch.object(PARSERS[domain], "invoke_with_fallback", scripted_model(plan)))
-            mocks.enter_context(patch("graph.document.tools.analyze_image", return_value=json.dumps(CLEAN_EXTRACTION)))
+            mocks.enter_context(patch("graph.document.tools.analyze_image", side_effect=fixture_extraction))
             result = compiled_main.invoke({
                 **CLAIM,
                 "documents_submitted": DOCUMENT_RECORDS,
@@ -294,3 +306,114 @@ class AgentEvidenceTests(TestCase):
         self.assertTrue(any(item["domain"] == "document" and item["status"] == "checked"
                             for item in missing_abstract["evidence"]))
         self.assertEqual(missing_abstract["final_recommendation"], "MANUAL_REVIEW")
+
+
+def read_message(path: str, **fields) -> ToolMessage:
+    """A validated attachment reading, as the attachment tools return it."""
+    result = {
+        **CLEAN_EXTRACTION, "status": "ok", "file_path": path, "image_path": path, "file_name": Path(path).name,
+        "page_count": 1, "pages_inspected": 1, "truncated": False, "document_date": RECENT,
+        "document_number": CLAIM["police_report_number"], **fields,
+    }
+    return ToolMessage(content=json.dumps(result), name="analyze_document_image", tool_call_id=f"read-{path}")
+
+
+def expiry_message(label: str, document_date: str = RECENT) -> ToolMessage:
+    from graph.document.tools import check_document_expiry
+
+    return ToolMessage(content=check_document_expiry.invoke({"doc_type": label, "document_date": document_date}),
+                       name="check_document_expiry", tool_call_id=f"expiry-{label}-{document_date}")
+
+
+class DocumentGateTests(TestCase):
+    """Standard review needs a complete, consistent reading of every relevant attachment."""
+
+    ABSTRACT = "/synthetic/claim/abstract.png"
+    SECOND = "/synthetic/claim/abstract-2.png"
+
+    def state(self, messages: list, paths: list[str]) -> dict:
+        return {
+            **CLAIM,
+            "documents_submitted": [{"doc_type": "Police Abstract", "fields": {}}],
+            "received_document_types": ["Police Abstract"],
+            "uploaded_document_paths": paths,
+            "uploaded_document_types": ["police_abstract"] * len(paths),
+            "messages": [
+                ToolMessage(content=json.dumps({"valid": True, "doc_type": "Police Abstract", "doc_number": "OB-2025-001"}),
+                            name="validate_document_format", tool_call_id="format"),
+                ToolMessage(content=json.dumps({"consistent": True, "name_count": 2}),
+                            name="check_claimant_name_consistency", tool_call_id="names"),
+                *messages,
+            ],
+        }
+
+    def gaps(self, result: dict) -> list[str]:
+        return [item["value"] for item in result["evidence"] if item["status"] == "missing" and item["source"] is None]
+
+    def test_clean_attachment_with_expiry_check_has_no_attachment_gap(self):
+        result = document_intelligence.parse_output(self.state(
+            [read_message(self.ABSTRACT), expiry_message("Police Abstract")], [self.ABSTRACT]))
+        self.assertFalse([gap for gap in self.gaps(result) if "abstract" in gap.casefold()], self.gaps(result))
+        item = next(item for item in result["evidence"] if item["key"] == "Police Abstract attachment analysis")
+        self.assertEqual(item["status"], "checked")
+        self.assertIn("consistent", item["value"])
+
+    def test_missing_expiry_check_is_a_gap(self):
+        result = document_intelligence.parse_output(self.state([read_message(self.ABSTRACT)], [self.ABSTRACT]))
+        self.assertEqual(result["document_risk_level"], "UNKNOWN")
+        self.assertIn("Police Abstract attachment abstract.png: expiry check", self.gaps(result))
+        # An expiry check on a different date does not cover this attachment.
+        other = document_intelligence.parse_output(self.state(
+            [read_message(self.ABSTRACT), expiry_message("Police Abstract", date.today().isoformat())], [self.ABSTRACT]))
+        self.assertIn("Police Abstract attachment abstract.png: expiry check", self.gaps(other))
+
+    def test_truncated_or_partial_pdf_is_a_gap(self):
+        pdf = "/synthetic/claim/abstract.pdf"
+        for fields in ({"truncated": True, "page_count": 2, "pages_inspected": 2},
+                       {"page_count": 12, "pages_inspected": 3, "pdf_mode": "rendered"}):
+            with self.subTest(fields=fields):
+                result = document_intelligence.parse_output(self.state(
+                    [read_message(pdf, **fields), expiry_message("Police Abstract")], [pdf]))
+                self.assertTrue(any("page(s) inspected" in gap for gap in self.gaps(result)), self.gaps(result))
+                self.assertEqual(result["document_risk_level"], "UNKNOWN")
+
+    def test_name_mismatch_is_never_consistent(self):
+        for fields in ({"name_match": False}, {"extracted_name": "Another Person"}):
+            with self.subTest(fields=fields):
+                result = document_intelligence.parse_output(self.state(
+                    [read_message(self.ABSTRACT, **fields), expiry_message("Police Abstract")], [self.ABSTRACT]))
+                item = next(item for item in result["evidence"] if item["key"] == "Police Abstract attachment analysis")
+                self.assertEqual(item["status"], "conflict")
+                self.assertNotIn("consistent", item["value"])
+                self.assertIn("Police Abstract attachment abstract.png: name does not match the claimant", self.gaps(result))
+
+    def test_conflicting_second_attachment_of_the_same_type_is_a_gap(self):
+        result = document_intelligence.parse_output(self.state([
+            read_message(self.ABSTRACT), read_message(self.SECOND, document_number="OB-2025-999"),
+            expiry_message("Police Abstract"),
+        ], [self.ABSTRACT, self.SECOND]))
+        gaps = self.gaps(result)
+        self.assertIn("conflicting Police Abstract attachments (document number): abstract.png, abstract-2.png", gaps)
+        self.assertIn("Police Abstract attachment abstract-2.png: document number differs from the claim", gaps)
+        # One clean reading cannot stand in for an unread second attachment.
+        unread = document_intelligence.parse_output(self.state(
+            [read_message(self.ABSTRACT), expiry_message("Police Abstract")], [self.ABSTRACT, self.SECOND]))
+        self.assertIn("attachment not read: Police Abstract (abstract-2.png)", self.gaps(unread))
+
+    def test_dates_are_checked_against_the_claim(self):
+        result = document_intelligence.parse_output(self.state([
+            read_message(self.ABSTRACT, document_date="2025-05-01"), expiry_message("Police Abstract", "2025-05-01"),
+        ], [self.ABSTRACT]))
+        gaps = self.gaps(result)
+        self.assertIn("Police Abstract attachment abstract.png: document is dated before the incident", gaps)
+        self.assertIn("Police Abstract attachment abstract.png: document has expired", gaps)
+
+    def test_cited_pages_are_clamped_to_the_inspected_range(self):
+        pdf = "/synthetic/claim/abstract.pdf"
+        result = document_intelligence.parse_output(self.state([
+            read_message(pdf, pages=[1, 2, 9], page_count=2, pages_inspected=2, pdf_mode="text"),
+            expiry_message("Police Abstract"),
+        ], [pdf]))
+        item = next(item for item in result["evidence"] if item["key"] == "Police Abstract attachment analysis")
+        self.assertEqual(item["ref"], "abstract.pdf p. 1, 2")
+        self.assertEqual(item["status"], "checked")

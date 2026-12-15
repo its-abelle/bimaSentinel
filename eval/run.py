@@ -17,6 +17,7 @@ for _key in ("GROQ_API_KEY", "GOOGLE_API_KEY", "AT_API_KEY", "AT_USERNAME"):
     os.environ[_key] = ""
 
 import hashlib
+from datetime import date, timedelta
 import json
 import shutil
 import subprocess
@@ -96,6 +97,9 @@ DOCUMENTS = {
     "P50 Form": ("p50_form", "P50-FIXTURE01", {"claimant_name": "Synthetic Claimant"}),
     "Driving License": ("driving_license", "DL-FIXTURE01", {"full_name": "Synthetic Claimant"}),
 }
+# Abstracts and P50 forms expire, so fixtures carry a date a few days before the run.
+RECENT = (date.today() - timedelta(days=3)).isoformat()
+DATED_DOCUMENTS = ("Police Abstract", "P50 Form")
 CLEAN_VISION = {
     "valid": True, "name_match": True, "extracted_name": "Synthetic Claimant", "document_number": "",
     "document_date": "", "completeness": "complete", "suspicious": False, "embedded_instructions": False,
@@ -153,6 +157,9 @@ def default_plans(claim: dict, documents: list[str], attachments: dict[str, str]
         ] + [
             ("analyze_document_image", {"doc_type": kind, "image_path": path, "customer_name": claim["customer_name"]})
             for kind, path in attachments.items()
+        ] + [
+            ("check_document_expiry", {"doc_type": kind, "document_date": RECENT})
+            for kind in attachments if kind in DATED_DOCUMENTS
         ] + [("check_claimant_name_consistency", {"documents": json.dumps(records)})],
     }
 
@@ -192,12 +199,19 @@ def run_case(scenario: dict) -> dict:
         "uploaded_document_paths": list(attachments.values()),
         "uploaded_document_types": [DOCUMENTS[kind][0] for kind in uploaded],
     }
-    vision_reply = json.dumps({**CLEAN_VISION, **scenario.get("vision", {})})
+    by_path = {path: kind for kind, path in attachments.items()}
+
+    def vision_reply(path: str, prompt: str) -> str:
+        kind = by_path[path]
+        return json.dumps({
+            **CLEAN_VISION, "document_number": DOCUMENTS[kind][1],
+            "document_date": RECENT if kind in DATED_DOCUMENTS else "", **scenario.get("vision", {}),
+        })
 
     with ExitStack() as stack:
         for domain, module in AGENTS.items():
             stack.enter_context(patch.object(module, "invoke_with_fallback", scripted_model(plans[domain])))
-        stack.enter_context(patch("graph.document.tools.analyze_image", return_value=vision_reply))
+        stack.enter_context(patch("graph.document.tools.analyze_image", side_effect=vision_reply))
         for name in scenario.get("unavailable_tools", []):
             stack.enter_context(patch.object(TOOLS[name], "func", _unavailable(name)))
         # Synthetic registry responses for records the bundled fixtures do not contain.
