@@ -4,7 +4,11 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import math
 import secrets
+import time
+import weakref
+from collections import deque
 from datetime import UTC, datetime, timedelta
 
 from fastapi import Depends, HTTPException, Request
@@ -44,6 +48,81 @@ def verify_password(password: str, stored: str) -> bool:
 # Checked when the username is unknown, so a miss takes as long as a wrong password.
 _UNKNOWN_USER_HASH = hash_password(secrets.token_hex(16))
 
+# Login limits, kept in memory per API process (run one process for the demo).
+LOGIN_WINDOW_SECONDS = 15 * 60
+MAX_FAILURES_PER_USERNAME = 5
+MAX_FAILURES_PER_ADDRESS = 20
+# scrypt uses about 16 MiB and tens of milliseconds; cap how many run at once.
+MAX_CONCURRENT_HASHES = 2
+HASH_QUEUE_SECONDS = 5.0
+
+
+class LoginBusy(RuntimeError):
+    """Too many password checks are already running."""
+
+
+class LoginThrottle:
+    """Failed sign-ins per key in a sliding window."""
+
+    MAX_KEYS = 10_000
+
+    def __init__(self):
+        self._failures: dict[str, deque[float]] = {}
+
+    def _recent(self, key: str, now: float) -> deque[float]:
+        attempts = self._failures.get(key, deque())
+        while attempts and attempts[0] <= now - LOGIN_WINDOW_SECONDS:
+            attempts.popleft()
+        return attempts
+
+    def retry_after(self, key: str, limit: int) -> int:
+        """Seconds until `key` may try again; 0 if it may try now."""
+        now = time.monotonic()
+        attempts = self._recent(key, now)
+        if len(attempts) < limit:
+            return 0
+        return max(1, math.ceil(attempts[len(attempts) - limit] + LOGIN_WINDOW_SECONDS - now))
+
+    def record_failure(self, key: str) -> None:
+        now = time.monotonic()
+        if len(self._failures) >= self.MAX_KEYS:
+            # Drop keys with no recent failures before growing further.
+            self._failures = {name: kept for name, value in self._failures.items() if (kept := self._recent(name, now))}
+        attempts = self._recent(key, now)
+        attempts.append(now)
+        self._failures[key] = attempts
+
+    def clear(self, key: str) -> None:
+        self._failures.pop(key, None)
+
+    def reset(self) -> None:
+        self._failures.clear()
+
+
+login_throttle = LoginThrottle()
+_hash_slots: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _hash_slot() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    slot = _hash_slots.get(loop)
+    if slot is None:
+        slot = _hash_slots[loop] = asyncio.Semaphore(MAX_CONCURRENT_HASHES)
+    return slot
+
+
+async def _verify_limited(password: str, stored: str) -> bool:
+    """verify_password off the event loop, with at most MAX_CONCURRENT_HASHES at once."""
+    slot = _hash_slot()
+    try:
+        await asyncio.wait_for(slot.acquire(), timeout=HASH_QUEUE_SECONDS)
+    except TimeoutError:
+        raise LoginBusy("Sign-in is busy. Try again shortly.") from None
+    try:
+        return await asyncio.to_thread(verify_password, password, stored)
+    finally:
+        slot.release()
+
 
 def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
@@ -57,8 +136,8 @@ async def authenticate(db: AsyncSession, username: str, password: str) -> Office
     officer = await db.scalar(select(Officer).where(Officer.username == username.strip()))
     if officer is not None and officer.disabled:
         officer = None
-    # scrypt is deliberately slow; keep it off the event loop.
-    matched = await asyncio.to_thread(verify_password, password, officer.password_hash if officer else _UNKNOWN_USER_HASH)
+    # scrypt is deliberately slow; keep it off the event loop and bound how many run together.
+    matched = await _verify_limited(password, officer.password_hash if officer else _UNKNOWN_USER_HASH)
     return officer if officer is not None and matched else None
 
 

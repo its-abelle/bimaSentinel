@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncGenerator
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -26,6 +27,12 @@ from backend.config import settings
 logger = logging.getLogger(__name__)
 
 
+# Idle streams send a comment this often; the officer's session is re-checked at the same interval.
+HEARTBEAT_SECONDS = 15.0
+SESSION_ENDED = "Your session has ended. Sign in again to follow this investigation."
+SessionCheck = Callable[[], Awaitable[bool]]
+
+
 @dataclass
 class InvestigationRun:
     id: str
@@ -43,8 +50,14 @@ class InvestigationRun:
         self.finished = True
         self.updated.set()
 
-    async def subscribe(self) -> AsyncGenerator[str, None]:
+    async def subscribe(self, still_authorized: SessionCheck | None = None) -> AsyncGenerator[str, None]:
+        """Yield the run's events, with a heartbeat while idle.
+
+        `still_authorized` is re-checked at least every heartbeat interval, busy or idle; when it
+        fails, the stream ends with an error event.
+        """
         last_seen = 0
+        checked_at = time.monotonic()
         while True:
             batch = self.events[last_seen:]
             last_seen += len(batch)
@@ -54,9 +67,14 @@ class InvestigationRun:
                 continue
             if self.finished:
                 return
+            if still_authorized is not None and time.monotonic() - checked_at >= HEARTBEAT_SECONDS:
+                if not await still_authorized():
+                    yield _sse("error", {"error": SESSION_ENDED})
+                    return
+                checked_at = time.monotonic()
             self.updated.clear()
             try:
-                await asyncio.wait_for(self.updated.wait(), timeout=15)
+                await asyncio.wait_for(self.updated.wait(), timeout=HEARTBEAT_SECONDS)
             except TimeoutError:
                 yield ": keep-alive\n\n"
 
@@ -144,10 +162,11 @@ async def _drive_investigation(claim: dict, run: InvestigationRun) -> None:
         finish_investigation(claim_id, run)
 
 
-async def stream_claim_status(claim_id: str, status: str, investigation_id: str | None) -> AsyncGenerator[str, None]:
+async def stream_claim_status(claim_id: str, status: str, investigation_id: str | None,
+                              still_authorized: SessionCheck | None = None) -> AsyncGenerator[str, None]:
     run = active_runs.get(claim_id)
     if status == "investigating" and run is not None and run.id == investigation_id:
-        async for event in run.subscribe():
+        async for event in run.subscribe(still_authorized):
             yield event
     elif status in ("completed", "finalized", "decision_pending"):
         yield _sse("complete", {"claim_id": claim_id, "status": status})

@@ -13,7 +13,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from backend.auth import seed_officers
+from backend import auth as auth_module
+from backend.auth import login_throttle, seed_officers
 from backend.config import DEMO_OFFICERS, settings
 from backend.db import database as database_module
 from backend.db.database import Base
@@ -87,6 +88,8 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         patches.enter_context(patch.object(sms_service, "dispatch_sms", self.dispatch))
         patches.enter_context(patch.object(settings, "AT_API_KEY", "synthetic-test"))
         self.addAsyncCleanup(agent_service.stop_active_runs)
+        login_throttle.reset()
+        self.addCleanup(login_throttle.reset)
         with self.demo_accounts():
             await seed_officers(self.sessions)
         self.client = await self.signed_in_client(DEMO_OFFICERS[0])
@@ -146,12 +149,12 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         subscribed = asyncio.Event()
         subscribers = 0
 
-        async def track_subscription(run):
+        async def track_subscription(run, still_authorized=None):
             nonlocal subscribers
             subscribers += 1
             if subscribers == 2:
                 subscribed.set()
-            async for event in subscribe(run):
+            async for event in subscribe(run, still_authorized):
                 yield event
 
         with patch.object(agent_service.InvestigationRun, "subscribe", track_subscription):
@@ -236,9 +239,9 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         subscribe = first_run.subscribe
         subscribed = asyncio.Event()
 
-        async def track_subscription():
+        async def track_subscription(still_authorized=None):
             subscribed.set()
-            async for event in subscribe():
+            async for event in subscribe(still_authorized):
                 yield event
 
         with patch.object(first_run, "subscribe", track_subscription):
@@ -519,6 +522,75 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
                     response = await self.client.post(stop, headers=headers)
                     self.assertEqual(response.status_code, 409, response.text)
             self.assertEqual((await self.client.post(stop, headers={"Origin": "http://127.0.0.1:5173"})).status_code, 403)
+
+    async def login(self, username: str, password: str, address: str = "127.0.0.1"):
+        client = AsyncClient(transport=ASGITransport(app=app, client=(address, 4000)), base_url="https://localhost")
+        async with client:
+            return await client.post("/api/auth/login", json={"username": username, "password": password})
+
+    async def test_failed_sign_ins_are_throttled_per_username_and_address(self):
+        officer = DEMO_OFFICERS[0]
+        for _ in range(auth_module.MAX_FAILURES_PER_USERNAME):
+            self.assertEqual((await self.login(officer["username"], "wrong-password")).status_code, 401)
+        # Even the right password waits out the window once the username is locked.
+        locked = await self.login(officer["username"], officer["password"], address="10.0.0.2")
+        self.assertEqual(locked.status_code, 429, locked.text)
+        self.assertGreater(int(locked.headers["retry-after"]), 0)
+        self.assertEqual((await self.login(DEMO_OFFICERS[1]["username"], DEMO_OFFICERS[1]["password"])).status_code, 200)
+
+        login_throttle.reset()
+        for index in range(auth_module.MAX_FAILURES_PER_ADDRESS):
+            self.assertEqual((await self.login(f"guess.{index}", "wrong-password", address="10.0.0.9")).status_code, 401)
+        self.assertEqual((await self.login(officer["username"], officer["password"], address="10.0.0.9")).status_code, 429)
+        self.assertEqual((await self.login(officer["username"], officer["password"], address="10.0.0.3")).status_code, 200)
+
+    async def test_password_checks_run_with_bounded_concurrency(self):
+        running = peak = 0
+        lock = __import__("threading").Lock()
+        verify = auth_module.verify_password
+
+        def slow_verify(password, stored):
+            nonlocal running, peak
+            with lock:
+                running += 1
+                peak = max(peak, running)
+            try:
+                __import__("time").sleep(0.05)
+                return verify(password, stored)
+            finally:
+                with lock:
+                    running -= 1
+
+        with patch.object(auth_module, "verify_password", slow_verify):
+            responses = await asyncio.gather(*(
+                self.login(f"guess.{index}", "wrong-password", address=f"10.1.0.{index}") for index in range(6)
+            ))
+        self.assertEqual({response.status_code for response in responses}, {401})
+        self.assertEqual(peak, auth_module.MAX_CONCURRENT_HASHES)
+
+        with patch.object(auth_module, "HASH_QUEUE_SECONDS", 0.01), patch.object(auth_module, "MAX_CONCURRENT_HASHES", 1):
+            auth_module._hash_slots.clear()
+            with patch.object(auth_module, "verify_password", slow_verify):
+                responses = await asyncio.gather(*(self.login("guess", "wrong", address=f"10.2.0.{i}") for i in range(3)))
+        auth_module._hash_slots.clear()
+        self.assertIn(503, [response.status_code for response in responses])
+
+    async def test_open_stream_closes_when_the_session_ends(self):
+        claim_id = await self.create_claim()
+        self.assertEqual((await self.client.post(f"/api/claims/{claim_id}/investigate")).status_code, 200)
+        viewer = await self.signed_in_client(DEMO_OFFICERS[0])
+        with patch.object(agent_service, "HEARTBEAT_SECONDS", 0.05):
+            stream = asyncio.create_task(viewer.get(f"/api/claims/{claim_id}/stream"))
+            await asyncio.sleep(0.3)
+            self.assertFalse(stream.done(), "the stream should stay open while the session is valid")
+            self.assertEqual((await viewer.post("/api/auth/logout")).status_code, 204)
+            response = await asyncio.wait_for(stream, timeout=5)
+        self.assertIn(agent_service.SESSION_ENDED, response.text)
+        self.assertIn("keep-alive", response.text)
+        # The investigation itself carries on for officers who are still signed in.
+        self.assertEqual((await self.claim_snapshot(claim_id))["status"], "investigating")
+        self.graph.release.set()
+        await agent_service.active_runs[claim_id].task
 
     async def test_expired_sessions_are_rejected(self):
         async with self.sessions() as session:

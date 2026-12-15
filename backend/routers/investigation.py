@@ -1,11 +1,12 @@
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.auth import current_officer
+from backend.auth import current_officer, officer_for_token
+from backend.config import settings
 from backend.db.database import async_session, get_db
 from backend.db.models import Claim, ClaimEvent, Document, Officer
 from backend.services.snapshots import needs_rerun_clause
@@ -122,15 +123,21 @@ async def stop_investigation(claim_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/{claim_id}/stream")
-async def stream_investigation(claim_id: str):
+async def stream_investigation(claim_id: str, request: Request):
     async with async_session() as session:
         result = await session.execute(select(Claim.status, Claim.investigation_id).where(Claim.id == claim_id))
         claim = result.one_or_none()
     if claim is None:
         raise HTTPException(status_code=404, detail="Claim not found")
+    token = request.cookies.get(settings.SESSION_COOKIE_NAME)
+
+    async def still_signed_in() -> bool:
+        # The stream outlives this request's dependencies; check the session in a fresh transaction.
+        async with async_session() as session:
+            return await officer_for_token(session, token) is not None
 
     return StreamingResponse(
-        stream_claim_status(claim_id, claim.status, claim.investigation_id),
+        stream_claim_status(claim_id, claim.status, claim.investigation_id, still_signed_in),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
