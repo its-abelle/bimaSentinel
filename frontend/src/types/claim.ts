@@ -25,6 +25,7 @@ export interface EvidenceItem {
 export interface ClaimResponse {
   id: string
   status: string
+  investigation_id: string | null
   vehicle_registration: string
   customer_id: string
   policy_number: string
@@ -47,6 +48,7 @@ export interface ClaimResponse {
   human_decision: string | null
   human_decision_notes: string
   human_decision_at: string | null
+  human_decision_by?: string | null
   created_at: string
   updated_at: string
   conditions: string[]
@@ -96,8 +98,15 @@ export interface CustomerInfo {
 
 export interface DecisionBody {
   decision: "APPROVE" | "REJECT" | "CONDITIONAL"
-  reviewer: string
   notes: string
+  /** The investigation the officer reviewed; the server rejects the decision if the claim has moved on. */
+  investigation_id: string
+}
+
+export interface Officer {
+  username: string
+  display_name: string
+  role: "officer" | "admin"
 }
 
 export interface ClaimEvent {

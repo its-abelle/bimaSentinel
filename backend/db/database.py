@@ -30,3 +30,5 @@ async def init_db():
             await conn.exec_driver_sql("ALTER TABLE claims ADD COLUMN document_id_number VARCHAR(50) DEFAULT ''")
         if "investigation_id" not in column_names:
             await conn.exec_driver_sql("ALTER TABLE claims ADD COLUMN investigation_id VARCHAR(36)")
+        if "human_decision_by" not in column_names:
+            await conn.exec_driver_sql("ALTER TABLE claims ADD COLUMN human_decision_by VARCHAR(100)")

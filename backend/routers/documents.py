@@ -7,11 +7,12 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.auth import current_officer
 from backend.config import settings
 from backend.db.database import get_db
 from backend.db.models import Claim, Document
 
-router = APIRouter(prefix="/api", tags=["documents"])
+router = APIRouter(prefix="/api", tags=["documents"], dependencies=[Depends(current_officer)])
 
 UPLOAD_DIR = settings.UPLOAD_DIR
 
@@ -98,6 +99,6 @@ async def list_documents(claim_id: str, db: AsyncSession = Depends(get_db)):
 async def download_document(doc_id: str, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Document).where(Document.id == doc_id))
     doc = result.scalar_one_or_none()
-    if not doc:
+    if not doc or not Path(doc.stored_path).is_file():
         raise HTTPException(status_code=404, detail="Document not found")
-    return FileResponse(doc.stored_path, filename=doc.filename)
+    return FileResponse(doc.stored_path, filename=doc.filename, headers={"Cache-Control": "private, no-store"})

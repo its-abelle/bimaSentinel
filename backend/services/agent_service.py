@@ -244,11 +244,25 @@ async def run_investigation(claim: dict) -> AsyncGenerator[str, None]:
                 "overall_risk_level": final_state.get("overall_risk_level", ""),
                 "overall_risk_score": final_state.get("overall_risk_score", 0),
                 "breakdown": final_state.get("breakdown", {}),
+                "override_reason": final_state.get("override_reason", ""),
+                "findings": list(final_state.get("findings", [])),
+                "evidence": list(final_state.get("evidence", [])),
+                "attachments": _attachment_refs(claim),
             },
         ))
         await session.commit()
 
     yield _sse("complete", {"claim_id": claim_id, "status": "completed"})
+
+
+def _attachment_refs(claim: dict) -> list[dict]:
+    """The attachments this investigation read, by document id, type and stored file name."""
+    paths = claim.get("uploaded_document_paths", [])
+    ids = claim.get("uploaded_document_ids") or [Path(path).stem for path in paths]
+    return [
+        {"document_id": document_id, "doc_type": doc_type, "stored_name": Path(path).name}
+        for document_id, doc_type, path in zip(ids, claim.get("uploaded_document_types", []), paths)
+    ]
 
 
 def _update_claim_from_state(db_claim, state: MainState):

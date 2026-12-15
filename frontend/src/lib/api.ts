@@ -1,17 +1,53 @@
-import type { ClaimCreate, ClaimEvent, ClaimResponse, ClaimSummary, CustomerInfo, DecisionBody } from "@/types/claim"
+import type { ClaimCreate, ClaimEvent, ClaimResponse, ClaimSummary, CustomerInfo, DecisionBody, Officer } from "@/types/claim"
 
 const BASE = "/api"
 
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${url}`, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  })
+/** Fired when the server rejects the session, so the app can return to the sign-in page. */
+export const SESSION_EXPIRED_EVENT = "bima:session-expired"
+
+export class UnauthorizedError extends Error {}
+
+function errorDetail(detail: unknown, status: number): string {
+  if (typeof detail === "string") return detail
+  if (Array.isArray(detail) && typeof detail[0]?.msg === "string") return detail[0].msg
+  return `HTTP ${status}`
+}
+
+async function checked(res: Response): Promise<Response> {
+  if (res.status === 401) {
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
+    const err = await res.json().catch(() => null)
+    throw new UnauthorizedError(errorDetail(err?.detail, res.status))
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }))
-    throw new Error(err.detail || `HTTP ${res.status}`)
+    throw new Error(errorDetail(err?.detail, res.status))
   }
-  return res.json()
+  return res
+}
+
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  // The session cookie is HttpOnly and SameSite=Strict; the Vite proxy keeps API calls same-origin.
+  const res = await checked(await fetch(`${BASE}${url}`, {
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  }))
+  return res.status === 204 ? (undefined as T) : res.json()
+}
+
+export function login(username: string, password: string): Promise<Officer> {
+  return request("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) })
+}
+
+export function logout(): Promise<void> {
+  return request("/auth/logout", { method: "POST" })
+}
+
+export async function currentOfficer(): Promise<Officer | null> {
+  const res = await fetch(`${BASE}/auth/me`, { credentials: "same-origin" })
+  if (res.status === 401) return null
+  return (await checked(res)).json()
 }
 
 export function lookupCustomer(customerId: string): Promise<CustomerInfo> {
@@ -69,14 +105,9 @@ export function uploadDocument(claimId: string, file: File, docType: string): Pr
   if (docType) form.append("doc_type", docType)
   return fetch(`${BASE}/claims/${claimId}/documents`, {
     method: "POST",
+    credentials: "same-origin",
     body: form,
-  }).then(async (r) => {
-    if (!r.ok) {
-      const error = await r.json().catch(() => null)
-      throw new Error(typeof error?.detail === "string" ? error.detail : `Upload failed (${r.status}).`)
-    }
-    return r.json()
-  })
+  }).then(async (r) => (await checked(r)).json())
 }
 
 export function listDocuments(claimId: string): Promise<Array<{ id: string; claim_id: string; filename: string; doc_type: string; uploaded_at: string }>> {

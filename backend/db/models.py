@@ -198,6 +198,7 @@ class Claim(Base):
     human_decision = Column(String(20), nullable=True)
     human_decision_notes = Column(Text, default="")
     human_decision_at = Column(DateTime, nullable=True)
+    human_decision_by = Column(String(100), nullable=True)
 
     # --- Timestamps ---
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -234,3 +235,29 @@ class ClaimEvent(Base):
     payload = Column(JSON, default=dict)
 
     claim = relationship("Claim", back_populates="events")
+
+
+class Officer(Base):
+    """A claims officer who can sign in, review claims and record decisions."""
+
+    __tablename__ = "officers"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    username = Column(String(100), nullable=False, unique=True)
+    display_name = Column(String(100), nullable=False)
+    role = Column(Enum("officer", "admin", name="officer_role"), nullable=False, default="officer")
+    password_hash = Column(String(300), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC).replace(tzinfo=None))
+
+
+class OfficerSession(Base):
+    """A signed-in browser session. Only the SHA-256 of the cookie token is stored."""
+
+    __tablename__ = "officer_sessions"
+
+    token_hash = Column(String(64), primary_key=True)
+    officer_id = Column(Integer, ForeignKey("officers.id"), nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC).replace(tzinfo=None))
+    expires_at = Column(DateTime, nullable=False)
+
+    officer = relationship("Officer", lazy="joined")

@@ -9,7 +9,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from backend.config import settings
+from backend.auth import seed_officers
+from backend.config import DEMO_OFFICERS, settings
 from backend.db import database as database_module
 from backend.db.database import Base
 from backend.db.models import Claim, ClaimEvent
@@ -17,6 +18,9 @@ from backend.main import app
 from backend.routers import documents, investigation
 from backend.services import agent_service, sms_service
 from graph.investigation_limits import reserve_model_attempt
+
+
+INVESTIGATION_ID = "synthetic-investigation"
 
 
 class ControlledGraph:
@@ -79,8 +83,19 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         patches.enter_context(patch.object(sms_service, "dispatch_sms", self.dispatch))
         patches.enter_context(patch.object(settings, "AT_API_KEY", "synthetic-test"))
         self.addAsyncCleanup(agent_service.stop_active_runs)
-        self.client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-        self.addAsyncCleanup(self.client.aclose)
+        with patch.dict("os.environ", {"BIMA_ENV": "local"}), patch.object(settings, "ENVIRONMENT", "local"):
+            await seed_officers(self.sessions)
+        self.client = await self.signed_in_client(DEMO_OFFICERS[0])
+
+    async def signed_in_client(self, officer: dict) -> AsyncClient:
+        client = AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost")
+        self.addAsyncCleanup(client.aclose)
+        response = await client.post("/api/auth/login", json={"username": officer["username"], "password": officer["password"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        return client
+
+    async def claim_snapshot(self, claim_id: str) -> dict:
+        return (await self.client.get(f"/api/claims/{claim_id}")).json()
 
     async def create_claim(self):
         created = await self.client.post("/api/claims", json={
@@ -145,11 +160,12 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.graph.calls), 1)
 
         decision_path = f"/api/dashboard/claims/{claim_id}/decision"
-        decision = {"decision": "REJECT", "reviewer": "Synthetic Officer", "notes": "Reviewed the supporting evidence"}
+        investigation_id = (await self.claim_snapshot(claim_id))["investigation_id"]
+        decision = {"decision": "REJECT", "notes": "Reviewed the supporting evidence", "investigation_id": investigation_id}
         for _ in range(2):
             saved = await self.client.post(decision_path, json=decision)
             self.assertEqual(saved.status_code, 200, saved.text)
-        conflict = await self.client.post(decision_path, json={"decision": "APPROVE", "reviewer": "Synthetic Officer"})
+        conflict = await self.client.post(decision_path, json={"decision": "APPROVE", "investigation_id": investigation_id})
         self.assertEqual(conflict.status_code, 409)
         events = (await self.client.get(f"{path}/events")).json()
         self.assertEqual([event["event_type"] for event in events], ["investigation_completed", "decision_recorded"])
@@ -157,8 +173,16 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         self.assertEqual(completed["actor"], "system")
         self.assertEqual(completed["payload"]["recommendation"], "AUTO_APPROVE")
         self.assertEqual(completed["payload"]["overall_risk_level"], "LOW")
-        self.assertEqual(decided["actor"], "Synthetic Officer")
+        self.assertEqual(completed["payload"]["investigation_id"], investigation_id)
+        self.assertEqual(completed["payload"]["evidence"], [])
+        [attachment_ref] = completed["payload"]["attachments"]
+        self.assertEqual(attachment_ref["document_id"], attachment.json()["id"])
+        self.assertEqual(attachment_ref["doc_type"], "police_abstract")
+        self.assertEqual(decided["actor"], DEMO_OFFICERS[0]["username"])
         self.assertEqual(decided["payload"]["decision"], "REJECT")
+        self.assertEqual(decided["payload"]["investigation_id"], investigation_id)
+        self.assertEqual(decided["payload"]["investigation_event_id"], completed["id"])
+        self.assertEqual(decided["payload"]["recommendation"], "AUTO_APPROVE")
         self.assertEqual(self.dispatch.await_count, 2)
         self.assertIn("rejected", self.dispatch.await_args.args[1])
         self.assertEqual((await self.client.get(path)).json()["human_decision"], "REJECT")
@@ -241,12 +265,13 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         async with self.sessions() as session:
             claim = await session.get(Claim, claim_id)
             claim.status = "completed"
+            claim.investigation_id = INVESTIGATION_ID
             claim.final_recommendation = recommendation
             claim.overall_risk_level = risk_level
             await session.commit()
         return claim_id
 
-    async def test_decisions_need_a_reviewer_and_justified_notes(self):
+    async def test_decisions_need_justified_notes(self):
         short = "Looks fine"
         justified = "Checked the abstract, P50 and repair quote."
         cases = [
@@ -256,14 +281,17 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
             ("APPROVE", "MANUAL_REVIEW", "UNKNOWN", "", 422),
             ("CONDITIONAL", "MANUAL_REVIEW", "CRITICAL", justified, 200),
             ("APPROVE", "STANDARD_REVIEW", "LOW", "", 200),
-            ("CONDITIONAL", "MANUAL_REVIEW", "MEDIUM", short, 200),
+            # A conditional approval must state its conditions, whatever the risk.
+            ("CONDITIONAL", "MANUAL_REVIEW", "MEDIUM", short, 422),
+            ("CONDITIONAL", "STANDARD_REVIEW", "LOW", "", 422),
+            ("CONDITIONAL", "STANDARD_REVIEW", "LOW", "Subject to an assessor's inspection of the bumper.", 200),
         ]
         for decision, recommendation, risk_level, notes, expected in cases:
-            with self.subTest(decision=decision, recommendation=recommendation, risk_level=risk_level):
+            with self.subTest(decision=decision, recommendation=recommendation, risk_level=risk_level, notes=notes):
                 claim_id = await self.create_claim_for(recommendation, risk_level)
                 path = f"/api/dashboard/claims/{claim_id}/decision"
                 response = await self.client.post(path, json={
-                    "decision": decision, "reviewer": "Synthetic Officer", "notes": notes,
+                    "decision": decision, "notes": notes, "investigation_id": INVESTIGATION_ID,
                 })
                 self.assertEqual(response.status_code, expected, response.text)
                 events = (await self.client.get(f"/api/claims/{claim_id}/events")).json()
@@ -272,12 +300,92 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
                 self.assertEqual(status, "finalized" if expected == 200 else "completed")
 
         claim_id = await self.create_claim_for("STANDARD_REVIEW", "LOW")
-        anonymous = await self.client.post(f"/api/dashboard/claims/{claim_id}/decision", json={"decision": "APPROVE"})
-        self.assertEqual(anonymous.status_code, 422)
-        blank = await self.client.post(f"/api/dashboard/claims/{claim_id}/decision",
-                                       json={"decision": "APPROVE", "reviewer": "  "})
-        self.assertEqual(blank.status_code, 422)
+        path = f"/api/dashboard/claims/{claim_id}/decision"
+        # The reviewer comes from the session; a client-supplied reviewer is rejected.
+        spoofed = await self.client.post(path, json={
+            "decision": "APPROVE", "reviewer": "Someone Else", "investigation_id": INVESTIGATION_ID,
+        })
+        self.assertEqual(spoofed.status_code, 422)
+        unbound = await self.client.post(path, json={"decision": "APPROVE"})
+        self.assertEqual(unbound.status_code, 422)
         self.assertEqual((await self.client.get("/api/claims/missing/events")).status_code, 404)
+
+    async def test_decision_is_bound_to_the_reviewed_investigation_and_officer(self):
+        claim_id = await self.create_claim_for("STANDARD_REVIEW", "LOW")
+        path = f"/api/dashboard/claims/{claim_id}/decision"
+        stale = await self.client.post(path, json={"decision": "APPROVE", "investigation_id": "an-older-run"})
+        self.assertEqual(stale.status_code, 409, stale.text)
+
+        decision = {"decision": "APPROVE", "notes": "", "investigation_id": INVESTIGATION_ID}
+        self.assertEqual((await self.client.post(path, json=decision)).status_code, 200)
+        second_officer = await self.signed_in_client(DEMO_OFFICERS[1])
+        replay = await second_officer.post(path, json=decision)
+        self.assertEqual(replay.status_code, 409, replay.text)
+        self.assertEqual((await self.client.post(path, json=decision)).status_code, 200)
+        different_notes = await self.client.post(path, json={**decision, "notes": "A later note on the same claim."})
+        self.assertEqual(different_notes.status_code, 409)
+
+        events = (await self.client.get(f"/api/claims/{claim_id}/events")).json()
+        self.assertEqual([event["actor"] for event in events], [DEMO_OFFICERS[0]["username"]])
+        self.assertEqual(events[0]["payload"]["officer"]["display_name"], DEMO_OFFICERS[0]["display_name"])
+        claim = await self.claim_snapshot(claim_id)
+        self.assertEqual(claim["human_decision_by"], DEMO_OFFICERS[0]["username"])
+
+        # A claim re-investigated after the officer loaded it cannot be decided on the old snapshot.
+        claim_id = await self.create_claim_for("MANUAL_REVIEW", "HIGH")
+        async with self.sessions() as session:
+            row = await session.get(Claim, claim_id)
+            row.status = "investigating"
+            await session.commit()
+        busy = await self.client.post(f"/api/dashboard/claims/{claim_id}/decision", json={
+            "decision": "REJECT", "notes": "Rejected after reviewing the evidence.", "investigation_id": INVESTIGATION_ID,
+        })
+        self.assertEqual(busy.status_code, 409)
+
+    async def test_every_claim_route_requires_a_session(self):
+        claim_id = await self.create_claim_for("STANDARD_REVIEW", "LOW")
+        anonymous = AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost")
+        self.addAsyncCleanup(anonymous.aclose)
+        routes = [
+            ("GET", "/api/claims"), ("POST", "/api/claims"), ("GET", f"/api/claims/{claim_id}"),
+            ("GET", f"/api/claims/{claim_id}/events"), ("GET", f"/api/claims/{claim_id}/stream"),
+            ("POST", f"/api/claims/{claim_id}/investigate"), ("POST", f"/api/claims/{claim_id}/investigate/stop"),
+            ("GET", f"/api/claims/{claim_id}/documents"), ("POST", f"/api/claims/{claim_id}/documents"),
+            ("GET", "/api/documents/any"), ("GET", "/api/dashboard/claims"),
+            ("POST", f"/api/dashboard/claims/{claim_id}/decision"), ("GET", "/api/customers/CUS-001"),
+            ("GET", "/api/auth/me"),
+        ]
+        for method, url in routes:
+            with self.subTest(method=method, url=url):
+                self.assertEqual((await anonymous.request(method, url)).status_code, 401)
+        anonymous.cookies.set(settings.SESSION_COOKIE_NAME, "forged-token")
+        self.assertEqual((await anonymous.get("/api/claims")).status_code, 401)
+        # Attachments are no longer served from a static mount.
+        self.assertEqual((await self.client.get(f"/uploads/{claim_id}/x.pdf")).status_code, 404)
+
+        bad = await anonymous.post("/api/auth/login", json={"username": DEMO_OFFICERS[0]["username"], "password": "wrong"})
+        self.assertEqual(bad.status_code, 401)
+        self.assertNotIn(settings.SESSION_COOKIE_NAME, bad.cookies)
+        good = await anonymous.post("/api/auth/login", json={
+            "username": DEMO_OFFICERS[0]["username"], "password": DEMO_OFFICERS[0]["password"],
+        })
+        cookie = good.headers["set-cookie"].lower()
+        for attribute in ("httponly", "samesite=strict", "path=/"):
+            self.assertIn(attribute, cookie)
+        me = await anonymous.get("/api/auth/me")
+        self.assertEqual(me.json(), {"username": "demo.officer", "display_name": "Demo Officer", "role": "officer"})
+        async with self.sessions() as session:
+            stored = await session.scalar(text("SELECT token_hash FROM officer_sessions LIMIT 1"))
+        self.assertNotIn(stored, cookie)
+        self.assertEqual((await anonymous.post("/api/auth/logout")).status_code, 204)
+        anonymous.cookies.set(settings.SESSION_COOKIE_NAME, good.cookies[settings.SESSION_COOKIE_NAME])
+        self.assertEqual((await anonymous.get("/api/claims")).status_code, 401)
+
+    async def test_expired_sessions_are_rejected(self):
+        async with self.sessions() as session:
+            await session.execute(text("UPDATE officer_sessions SET expires_at = '2000-01-01 00:00:00'"))
+            await session.commit()
+        self.assertEqual((await self.client.get("/api/claims")).status_code, 401)
 
     create_claim_for = completed_claim
 
@@ -297,6 +405,6 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
             self.assertEqual(claim.vehicle_registration, "KAA 001A")
             self.assertEqual(claim.document_id_number, "")
             self.assertIsNone(claim.investigation_id)
-            session.add(ClaimEvent(claim_id=claim_id, event_type="decision_recorded", actor="Synthetic Officer"))
+            session.add(ClaimEvent(claim_id=claim_id, event_type="decision_recorded", actor="demo.officer"))
             await session.commit()
         self.assertEqual(len((await self.client.get(f"/api/claims/{claim_id}/events")).json()), 1)

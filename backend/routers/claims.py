@@ -2,12 +2,13 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.auth import current_officer
 from backend.db.database import get_db
 from backend.db.models import Claim, ClaimEvent
 from backend.schemas.claim import ClaimCreate, ClaimEventResponse, ClaimResponse
 from backend.services.sms_service import notify_customer
 
-router = APIRouter(prefix="/api/claims", tags=["claims"])
+router = APIRouter(prefix="/api/claims", tags=["claims"], dependencies=[Depends(current_officer)])
 
 
 @router.post("", response_model=ClaimResponse, status_code=201)

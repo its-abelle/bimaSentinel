@@ -4,11 +4,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
+from backend.auth import seed_officers
 from backend.config import settings
-from backend.db.database import init_db
-from backend.routers import claims, customers, dashboard, documents, investigation
+from backend.db.database import async_session, init_db
+from backend.routers import auth, claims, customers, dashboard, documents, investigation
 from backend.services.agent_service import mark_interrupted_runs, stop_active_runs
 
 
@@ -16,6 +16,7 @@ from backend.services.agent_service import mark_interrupted_runs, stop_active_ru
 async def lifespan(app: FastAPI):
     settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     await init_db()
+    await seed_officers(async_session)
     await mark_interrupted_runs()
     try:
         yield
@@ -33,13 +34,12 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
 
-if settings.UPLOAD_DIR.exists():
-    app.mount("/uploads", StaticFiles(directory=str(settings.UPLOAD_DIR)), name="uploads")
-
+# Attachments are served only through the authenticated /api/documents/{id} route.
+app.include_router(auth.router)
 app.include_router(claims.router)
 app.include_router(investigation.router)
 app.include_router(documents.router)

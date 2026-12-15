@@ -18,6 +18,7 @@ function notesRequired(decision: DecisionBody["decision"] | "", claim: ClaimResp
   if (!decision) return false
   const risk = claim.overall_risk_level || "UNKNOWN"
   return decision === "REJECT"
+    || decision === "CONDITIONAL"
     || (decision === "APPROVE" && claim.final_recommendation === "MANUAL_REVIEW")
     || ["UNKNOWN", "HIGH", "CRITICAL"].includes(risk)
 }
@@ -73,7 +74,6 @@ function Timeline({ claim }: { claim: ClaimResponse }) {
 export default function RecommendationCard({ claim, onDecided }: { claim: ClaimResponse; onDecided: () => Promise<void> }) {
   const [choice, setChoice] = useState<DecisionBody["decision"] | "">("")
   const [notes, setNotes] = useState("")
-  const [reviewer, setReviewer] = useState("")
   const needsNotes = notesRequired(choice, claim)
   const notesShort = needsNotes && notes.trim().length < MIN_NOTES
   const [saving, setSaving] = useState(false)
@@ -81,11 +81,12 @@ export default function RecommendationCard({ claim, onDecided }: { claim: ClaimR
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!choice || saving || notesShort || reviewer.trim().length < 2) return
+    if (!choice || saving || notesShort || !claim.investigation_id) return
     setSaving(true)
     setError("")
     try {
-      await makeDecision(claim.id, { decision: choice, reviewer: reviewer.trim(), notes: notes.trim() })
+      // The server records the signed-in officer as the reviewer.
+      await makeDecision(claim.id, { decision: choice, notes: notes.trim(), investigation_id: claim.investigation_id })
       await onDecided()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not record the decision.")
@@ -114,7 +115,11 @@ export default function RecommendationCard({ claim, onDecided }: { claim: ClaimR
         <div className="border-t border-border bg-background p-5">
           <h3 className="text-sm font-semibold">Recorded decision</h3>
           <p className="mt-2 font-medium">{decisionLabels[claim.human_decision ?? ""] || claim.human_decision || "Unavailable"}</p>
-          {claim.human_decision_at && <p className="mt-1 text-xs text-text-secondary">{claimDate(claim.human_decision_at)}</p>}
+          {claim.human_decision_at && (
+            <p className="mt-1 text-xs text-text-secondary">
+              {claim.human_decision_by ? `${claim.human_decision_by} · ` : ""}{claimDate(claim.human_decision_at)}
+            </p>
+          )}
           {claim.human_decision_notes && <p className="mt-2 whitespace-pre-wrap text-sm text-text-secondary">{claim.human_decision_notes}</p>}
         </div>
       ) : (
@@ -129,23 +134,18 @@ export default function RecommendationCard({ claim, onDecided }: { claim: ClaimR
             ))}
           </fieldset>
           <label className="block text-sm font-medium">
-            Reviewer name
-            <input value={reviewer} onChange={(event) => setReviewer(event.target.value)} disabled={saving} required minLength={2} maxLength={100}
-              autoComplete="name" className="mt-1.5 w-full rounded-md border border-border p-2.5 font-normal" />
-          </label>
-          <label className="block text-sm font-medium">
             Notes <span className="font-normal text-text-secondary">{needsNotes ? `(required, at least ${MIN_NOTES} characters)` : "(optional)"}</span>
             <textarea value={notes} onChange={(event) => setNotes(event.target.value)} disabled={saving} required={needsNotes}
               aria-describedby={needsNotes ? "notes-hint" : undefined}
               className="mt-1.5 w-full rounded-md border border-border p-2.5 font-normal" rows={3} />
             {needsNotes && (
               <span id="notes-hint" className="mt-1 block text-xs font-normal text-text-secondary">
-                Explain the evidence behind this decision. {notes.trim().length}/{MIN_NOTES}
+                {choice === "CONDITIONAL" ? "State the conditions of this approval." : "Explain the evidence behind this decision."} {notes.trim().length}/{MIN_NOTES}
               </span>
             )}
           </label>
           {error && <p role="alert" className="text-sm text-negative">{error}</p>}
-          <button type="submit" disabled={saving || !choice || notesShort || reviewer.trim().length < 2}
+          <button type="submit" disabled={saving || !choice || notesShort || !claim.investigation_id}
             className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-white hover:bg-primary-light disabled:opacity-50">
             {saving && <Loader2 size={16} className="animate-spin" />} {saving ? "Recording…" : "Record final decision"}
           </button>

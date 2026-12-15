@@ -13,9 +13,9 @@ export default defineConfig({
     },
   },
   server: {
+    // Same-origin proxy: the browser sends the SameSite=Strict session cookie to /api.
     proxy: {
       "/api": apiTarget,
-      "/uploads": apiTarget,
     },
   },
 })

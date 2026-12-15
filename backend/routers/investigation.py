@@ -5,6 +5,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.auth import current_officer
 from backend.db.database import async_session, get_db
 from backend.db.models import Claim, Document
 from graph.document.tools import document_type_label
@@ -17,7 +18,7 @@ from backend.services.agent_service import (
     stream_claim_status,
 )
 
-router = APIRouter(prefix="/api/claims", tags=["investigation"])
+router = APIRouter(prefix="/api/claims", tags=["investigation"], dependencies=[Depends(current_officer)])
 
 
 
@@ -74,6 +75,7 @@ async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db))
         # Images and PDFs; the investigation may read only these registered paths.
         "uploaded_document_paths": [document.stored_path for document in docs],
         "uploaded_document_types": [document.doc_type for document in docs],
+        "uploaded_document_ids": [document.id for document in docs],
     }
     run = register_investigation(claim_id, investigation_id)
     try:
