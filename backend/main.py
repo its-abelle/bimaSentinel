@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.auth import seed_officers
 from backend.config import settings
+from backend.csrf import OriginCheckMiddleware
 from backend.db.database import async_session, init_db
 from backend.routers import auth, claims, customers, dashboard, documents, investigation
 from backend.services.agent_service import mark_interrupted_runs, stop_active_runs
@@ -30,6 +31,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Added first, so it runs inside CORS: preflight requests are answered by CORS, unsafe methods are checked here.
+app.add_middleware(OriginCheckMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,

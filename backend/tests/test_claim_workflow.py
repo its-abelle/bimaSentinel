@@ -487,6 +487,39 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         anonymous.cookies.set(settings.SESSION_COOKIE_NAME, good.cookies[settings.SESSION_COOKIE_NAME])
         self.assertEqual((await anonymous.get("/api/claims")).status_code, 401)
 
+    async def test_unsafe_requests_from_other_origins_are_rejected(self):
+        claim_id = await self.create_claim()
+        stop = f"/api/claims/{claim_id}/investigate/stop"
+        rejected = [
+            {"Origin": "https://evil.localhost"},
+            {"Origin": "null"},
+            {"Referer": "https://sibling.localhost/page"},
+            {"Origin": "https://evil.localhost", "Referer": "https://localhost/claims"},
+        ]
+        for headers in rejected:
+            with self.subTest(headers=headers):
+                for method, url in (("POST", stop), ("POST", "/api/auth/logout"), ("POST", "/api/claims")):
+                    response = await self.client.request(method, url, headers=headers)
+                    self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual((await self.client.get("/api/auth/me")).status_code, 200)
+        # Reads are not checked; the cookie-protected data still needs a session.
+        self.assertEqual((await self.client.get("/api/claims", headers={"Origin": "https://evil.localhost"})).status_code, 200)
+
+        with patch.object(settings, "CORS_ORIGINS", ["https://claims.example"]):
+            accepted = [
+                {"Origin": "https://claims.example"},
+                {"Referer": "https://claims.example/claims/1"},
+                # The Vite dev proxy keeps the browser's Host, so the request is same-origin.
+                {"Origin": "http://127.0.0.1:5173", "Host": "127.0.0.1:5173"},
+                # Non-browser clients send neither header.
+                {},
+            ]
+            for headers in accepted:
+                with self.subTest(headers=headers):
+                    response = await self.client.post(stop, headers=headers)
+                    self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual((await self.client.post(stop, headers={"Origin": "http://127.0.0.1:5173"})).status_code, 403)
+
     async def test_expired_sessions_are_rejected(self):
         async with self.sessions() as session:
             await session.execute(text("UPDATE officer_sessions SET expires_at = '2000-01-01 00:00:00'"))
