@@ -44,7 +44,6 @@ async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db))
         select(Document).where(Document.claim_id == claim_id)
     )
     docs = doc_result.scalars().all()
-    image_docs = [document for document in docs if not document.filename.lower().endswith(".pdf")]
     submitted = [
         {"doc_type": document_type_label(item)} if isinstance(item, str) else item
         for item in (claim.documents_submitted or [])
@@ -72,8 +71,9 @@ async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db))
         "customer_name": claim.customer_name or "",
         "customer_email": claim.customer_email or "",
         "customer_phone": claim.customer_phone or "",
-        "uploaded_document_paths": [document.stored_path for document in image_docs],
-        "uploaded_document_types": [document.doc_type for document in image_docs],
+        # Images and PDFs; the investigation may read only these registered paths.
+        "uploaded_document_paths": [document.stored_path for document in docs],
+        "uploaded_document_types": [document.doc_type for document in docs],
     }
     run = register_investigation(claim_id, investigation_id)
     try:

@@ -8,6 +8,7 @@ from langgraph.prebuilt import ToolNode
 from graph.evidence import require_evidence, tool_result
 from graph.investigation_limits import should_run_tools
 from graph.llm import invoke_with_fallback, summarize_with_fallback
+from graph.pdf import is_pdf
 from graph.document.state import DocumentOutputState
 from graph.document.tools import (
     validate_document_format,
@@ -15,6 +16,7 @@ from graph.document.tools import (
     check_claimant_name_consistency,
     identify_missing_documents,
     analyze_document_image,
+    read_pdf_document,
     document_type_label,
     missing_document_types,
 )
@@ -35,8 +37,9 @@ You must investigate the following areas systematically:
 2. **Document Expiry** — For documents that have an issue/incident date (e.g. Police Abstract, P50 Form), call `check_document_expiry` to ensure the document is within its valid age limit.
 3. **Name Consistency** — Call `check_claimant_name_consistency` with ALL submitted documents (pass as JSON string) to compare name fields across documents.
 4. **Missing Documents** — Call `identify_missing_documents` with the list of submitted documents and the claim type to determine which required documents are absent.
-5. **Vision Analysis** — Call `analyze_document_image` on document images to extract visible details. Leave damage photos to the damage assessment check.
-6. **Finish** — Return after gathering the available evidence. The application computes the risk result from the recorded evidence.
+5. **PDF Attachments** — For every PDF attachment, call `read_pdf_document` first. Compare the document numbers, names and dates in the text with the submitted data, validate any document number you read with `validate_document_format`, and cite the page number (e.g. "page 2") for every detail you take from a PDF.
+6. **Attachment Analysis** — Call `analyze_document_image` on every document attachment, image or PDF, to extract visible details. Scanned PDFs without a text layer are rendered for the vision model. Leave damage photos to the damage assessment check.
+7. **Finish** — Return after gathering the available evidence. The application computes the risk result from the recorded evidence.
 
 For each document submitted, extract key identifying fields from its `fields` dict using the field names listed in the document data itself.
 
@@ -92,6 +95,7 @@ _document_tools = [
     check_claimant_name_consistency,
     identify_missing_documents,
     analyze_document_image,
+    read_pdf_document,
 ]
 
 _document_tool_map = {t.name: t for t in _document_tools}
@@ -108,9 +112,13 @@ def initialize(state: DocumentIntelligenceState) -> dict:
     image_paths = state.get("uploaded_document_paths", [])
     image_types = state.get("uploaded_document_types", [])
     vision_note = ""
-    pairs = ", ".join(f"{document_type_label(kind)}: {path}" for kind, path in zip(image_types, image_paths) if kind != "damage_photo")
+    attachments = [(kind, path) for kind, path in zip(image_types, image_paths) if kind != "damage_photo"]
+    pairs = ", ".join(f"{document_type_label(kind)}: {path}" for kind, path in attachments)
     if pairs:
-        vision_note = f"\n\nUploaded document images available for vision analysis:\n{pairs}\nCall `analyze_document_image` for each image path."
+        vision_note = f"\n\nUploaded document attachments:\n{pairs}\nCall `analyze_document_image` for each attachment path."
+    pdfs = ", ".join(path for _, path in attachments if is_pdf(path))
+    if pdfs:
+        vision_note += f"\nPDF attachments: {pdfs}\nCall `read_pdf_document` for each PDF and cite page numbers."
 
     instruction = (
         f"Conduct a full document investigation for customer **{state['customer_id']}** "
@@ -240,6 +248,31 @@ def _extract_document_id(doc_type: str, documents: list) -> str:
     return ""
 
 
+def _page_list(pages) -> str:
+    numbers = sorted({page for page in pages if isinstance(page, int) and page > 0}) if isinstance(pages, list) else []
+    return ", ".join(str(page) for page in numbers)
+
+
+def _attachment_evidence(state: DocumentIntelligenceState, tool_msgs: list) -> tuple[list[str], list[dict]]:
+    """Record which registered attachments were read, citing PDF pages."""
+    findings, evidence = [], []
+    for kind, path in zip(state.get("uploaded_document_types", []), state.get("uploaded_document_paths", [])):
+        label = document_type_label(kind)
+        if is_pdf(path) and (pdf := tool_result(tool_msgs, "read_pdf_document", {"file_path": path})) is not None:
+            read = f"text read from {pdf['pages_read']} of {pdf['page_count']} page(s)" if pdf.get("text_layer") else "no text layer; scanned pages need vision analysis"
+            findings.append(f"{label} PDF {pdf.get('file_name', '')}: {read}")
+            evidence.append({"key": f"{label} PDF text", "value": read})
+        analysis = tool_result(tool_msgs, "analyze_document_image", {"image_path": path})
+        if analysis is not None:
+            pages = _page_list(analysis.get("pages"))
+            cited = f" (page {pages})" if pages else ""
+            outcome = "consistent" if analysis.get("valid") and not analysis.get("suspicious") else "requires review"
+            reason = analysis.get("reason") or ""
+            findings.append(f"{label} attachment {outcome}{cited}{': ' + reason if reason else ''}")
+            evidence.append({"key": f"{label} attachment analysis", "value": f"{outcome}{cited}"})
+    return findings, evidence
+
+
 def parse_output(state: DocumentIntelligenceState) -> dict:
     messages = state.get("messages", [])
     documents = state.get("documents_submitted", [])
@@ -298,6 +331,10 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
     for e in risk_result.get("evidence", []):
         if e not in evidence:
             evidence.append(e)
+
+    findings_from_attachments, evidence_from_attachments = _attachment_evidence(state, tool_msgs)
+    findings.extend(findings_from_attachments)
+    evidence.extend(evidence_from_attachments)
 
     # 9. Compute confidence
     confidence = compute_confidence(data)

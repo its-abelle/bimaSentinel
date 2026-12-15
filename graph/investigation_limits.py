@@ -22,6 +22,7 @@ class InvestigationCancelled(RuntimeError):
 
 @dataclass
 class InvestigationBudget:
+    # Registered claim attachments (images and PDFs) that tools may read.
     allowed_image_paths: frozenset[Path] = frozenset()
     max_attempts: int = field(default_factory=lambda: int(getenv("BIMA_MAX_MODEL_ATTEMPTS", str(MAX_MODEL_ATTEMPTS))))
     cancelled: Event = field(default_factory=Event)
@@ -44,6 +45,17 @@ def reserve_model_attempt() -> None:
     budget = active_budget.get()
     if budget is not None:
         budget.reserve_attempt()
+
+
+def attachment_error(path: str | Path) -> str | None:
+    """Return why an attachment cannot be read for the active claim, if it cannot."""
+    budget = active_budget.get()
+    resolved = Path(path).resolve()
+    if budget is not None and resolved not in budget.allowed_image_paths:
+        return "Attachment is outside the claim's registered attachments."
+    if not resolved.is_file():
+        return f"Attachment not found at {path}"
+    return None
 
 
 def should_run_tools(messages: list) -> bool:

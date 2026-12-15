@@ -1,8 +1,14 @@
 import json
 from datetime import datetime, timedelta
+from pathlib import Path
+
+from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 
 from graph.document.repositories import DocumentTypeRepository
+from graph.investigation_limits import attachment_error
+from graph.llm import invoke_with_fallback
+from graph.pdf import extract_pdf_text, is_pdf, pages_as_text
 from graph.vision import analyze_image
 
 _doc_repo = DocumentTypeRepository()
@@ -190,34 +196,79 @@ def identify_missing_documents(documents: str, claim_type: str = "motor_vehicle"
 # ---------------------------------------------------------------------------
 
 
+def _json_object(text: str) -> dict | None:
+    """Parse a model's JSON reply, allowing a fenced code block around it."""
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0]
+    try:
+        parsed = json.loads(cleaned)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 @tool
-def analyze_document_image(image_path: str, doc_type: str, customer_name: str) -> str:
-    """Extract visible document details and flag issues for an officer to check.
+def read_pdf_document(file_path: str) -> str:
+    """Read the text of a PDF attachment, page by page, so findings can cite a page number.
+
+    Scanned PDFs have no text layer; for those, call `analyze_document_image` with the same path,
+    which renders the first pages for the vision model.
 
     Parameters:
-        image_path: Absolute filesystem path to the uploaded document image.
+        file_path: Absolute filesystem path to the uploaded PDF attachment.
+    """
+    if not is_pdf(file_path):
+        return json.dumps({"error": "Not a PDF attachment", "file_path": file_path})
+    if error := attachment_error(file_path):
+        return json.dumps({"error": error, "file_path": file_path})
+    result = extract_pdf_text(file_path)
+    if not result.get("error") and not result["text_layer"]:
+        result["note"] = "No text layer (scanned document). Call analyze_document_image to read the rendered pages."
+    return json.dumps({**result, "file_path": file_path, "file_name": Path(file_path).name})
+
+
+@tool
+def analyze_document_image(image_path: str, doc_type: str, customer_name: str) -> str:
+    """Extract visible document details and flag issues for an officer to check. Accepts an image or a PDF attachment.
+
+    Parameters:
+        image_path: Absolute filesystem path to the uploaded document image or PDF.
         doc_type: Type of document (ID Card, Police Abstract, P50 Form, KRA PIN Certificate, Driving License).
         customer_name: The claimant's full name (for consistency checking).
     """
     prompt = (
-        f"You are a document verification specialist. Analyze this {doc_type} image "
+        f"You are a document verification specialist. Analyze this {doc_type} "
         f"for claimant '{customer_name}'. Determine:\n"
-        f"1. Is the image readable and consistent with the visible layout of a {doc_type}?\n"
+        f"1. Is the document readable and consistent with the visible layout of a {doc_type}?\n"
         f"2. Does the name match '{customer_name}'?\n"
         f"3. Are all required fields visible and complete?\n"
         f"4. Any visible signs of tampering or forgery?\n"
         f"Return a JSON object with keys: valid (bool), name_match (bool), "
-        f"extracted_name (str), completeness (str: complete/partial/missing), "
-        f"suspicious (bool), reason (str)."
+        f"extracted_name (str), document_number (str), completeness (str: complete/partial/missing), "
+        f"suspicious (bool), reason (str), pages (list[int]: the page numbers that support your answer)."
     )
-    result = analyze_image(image_path, prompt)
-    try:
-        parsed = json.loads(result)
-        if not isinstance(parsed, dict):
-            raise ValueError("not a dict")
-    except (json.JSONDecodeError, ValueError, TypeError):
-        return json.dumps({"error": "No usable document image extraction", "image_path": image_path, "doc_type": doc_type})
-    return json.dumps({**parsed, "image_path": image_path, "doc_type": doc_type, "customer_name": customer_name})
+    source = {"image_path": image_path, "doc_type": doc_type}
+    if is_pdf(image_path) and not attachment_error(image_path):
+        pdf = extract_pdf_text(image_path)
+        if pdf.get("error"):
+            return json.dumps({"error": pdf["error"], **source})
+        if pdf["text_layer"]:
+            response = invoke_with_fallback([HumanMessage(content=(
+                f"{prompt}\nThe document's text layer follows, marked by page. Judge layout only from the text; "
+                f"cite page numbers.\n\n{pages_as_text(pdf['pages'])}"
+            ))], default_provider="groq")
+            result = response.text if response is not None else ""
+            source |= {"pdf_mode": "text", "page_count": pdf["page_count"]}
+        else:
+            result = analyze_image(image_path, prompt)
+            source |= {"pdf_mode": "rendered", "page_count": pdf["page_count"]}
+    else:
+        result = analyze_image(image_path, prompt)
+    parsed = _json_object(result)
+    if parsed is None:
+        return json.dumps({"error": "No usable document image extraction", **source})
+    return json.dumps({**parsed, **source, "customer_name": customer_name})
 
 
 @tool

@@ -134,7 +134,9 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         self.assertTrue(all('"event": "status"' in stream.text for stream in streams))
         self.assertTrue(all('"event": "complete"' in stream.text for stream in streams))
         self.assertEqual(len(self.graph.calls), 1)
-        self.assertEqual(self.graph.calls[0]["uploaded_document_paths"], [])
+        self.assertEqual(len(self.graph.calls[0]["uploaded_document_paths"]), 1)
+        self.assertTrue(self.graph.calls[0]["uploaded_document_paths"][0].endswith(".pdf"))
+        self.assertEqual(self.graph.calls[0]["uploaded_document_types"], ["police_abstract"])
         self.assertEqual(self.graph.calls[0]["documents_submitted"], [{"doc_type": "Police Abstract"}])
         self.assertEqual((await self.client.get(path)).json()["overall_risk_score"], 7)
 
