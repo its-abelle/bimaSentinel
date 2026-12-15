@@ -1,0 +1,12 @@
+{
+  "id": "claim_exceeds_vehicle_value",
+  "category": "claim amount disproportionate to vehicle value",
+  "description": "KES 5.2M claimed for a vehicle valued at KES 3.2M with a KES 45,000 repair quote.",
+  "claim": {
+    "claim_amount": 5200000
+  },
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  }
+}

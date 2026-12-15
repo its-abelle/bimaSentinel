@@ -14,6 +14,9 @@ node_modules/
 frontend/dist/
 frontend/.tsbuildinfo
 
+# Evaluation output
+eval/out/
+
 # Database
 *.db
 *.sqlite3

@@ -1,0 +1,36 @@
+{
+  "id": "single_high_domain",
+  "category": "single HIGH domain",
+  "description": "Only the fraud check is HIGH (synthetic rule matches); the weighted average alone would be LOW.",
+  "tool_results": {
+    "evaluate_fraud_rules": {
+      "customer_id": "CUS-001",
+      "vehicle_reg": "KCA 001A",
+      "policy_number": "POL-001",
+      "matching_rules_count": 3,
+      "total_rule_weight": 50,
+      "matching_rules": [
+        {
+          "rule_id": "SYN-001",
+          "name": "Synthetic repeat claimant",
+          "severity": "High"
+        },
+        {
+          "rule_id": "SYN-002",
+          "name": "Synthetic garage link",
+          "severity": "Medium"
+        },
+        {
+          "rule_id": "SYN-003",
+          "name": "Synthetic late report",
+          "severity": "Medium"
+        }
+      ],
+      "not_evaluated_rule_ids": []
+    }
+  },
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": true
+  }
+}

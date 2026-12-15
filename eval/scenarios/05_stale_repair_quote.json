@@ -1,0 +1,12 @@
+{
+  "id": "stale_repair_quote",
+  "category": "stale or conflicting repair quote",
+  "description": "The only repair quote (2025-06-02) predates the reported loss (2025-06-03).",
+  "claim": {
+    "incident_date": "2025-06-03"
+  },
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  }
+}

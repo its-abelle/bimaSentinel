@@ -1,0 +1,12 @@
+{
+  "id": "unavailable_theft_register",
+  "category": "unavailable source",
+  "description": "The theft register returns an error, so the vehicle check cannot be completed.",
+  "unavailable_tools": [
+    "lookup_vehicle_theft_registry"
+  ],
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  }
+}

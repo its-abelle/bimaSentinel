@@ -1,0 +1,12 @@
+{
+  "id": "police_report_mismatch",
+  "category": "police report mismatch",
+  "description": "The claim cites OB-2025-002, which was filed for another vehicle, claimant and date.",
+  "claim": {
+    "police_report_number": "OB-2025-002"
+  },
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": true
+  }
+}

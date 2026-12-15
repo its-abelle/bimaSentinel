@@ -1,0 +1,9 @@
+{
+  "id": "routine",
+  "category": "routine",
+  "description": "Linked policy, vehicle, police report, current repair quote and all four documents.",
+  "expected": {
+    "routing": "STANDARD_REVIEW",
+    "complete": true
+  }
+}
