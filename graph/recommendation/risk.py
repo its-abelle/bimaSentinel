@@ -4,8 +4,18 @@ def generate_recommendation(inputs: dict) -> dict:
     override = inputs.get("override_reason", "")
     confidence = inputs.get("confidence", 0)
 
+    elevated = [
+        name for name, entry in (inputs.get("breakdown") or {}).items()
+        if isinstance(entry, dict) and entry.get("level") in ("HIGH", "CRITICAL")
+    ]
+
     category = "MANUAL_REVIEW"
-    if risk_level == "LOW":
+    if risk_level == "LOW" and elevated:
+        # A single high-risk check must not be averaged away into the standard queue.
+        rationale = f"Overall risk is low, but these checks found high risk: {', '.join(elevated)}."
+        actions = ["Review the high-risk checks and document the decision"]
+        conditions = ["Confirm material findings against their original sources"]
+    elif risk_level == "LOW":
         category = "STANDARD_REVIEW"
         rationale = "The checked records did not trigger elevated risk. An officer should confirm the evidence and policy terms."
         actions = ["Place in the standard officer queue"]

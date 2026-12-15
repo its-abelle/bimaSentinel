@@ -12,6 +12,7 @@ from graph.fraud.tools import evaluate_fraud_rules
 from graph.investigation_limits import InvestigationBudget, active_budget
 from graph.main import compiled_main
 from graph.police.tools import check_report_date_consistency
+from graph.recommendation.risk import generate_recommendation
 from graph.sub_graphs import (
     customer_history,
     damage_assessment,
@@ -154,6 +155,31 @@ class AgentEvidenceTests(TestCase):
         names = json.loads(check_claimant_name_consistency.invoke({"documents": json.dumps(DOCUMENT_RECORDS)}))
         self.assertTrue(names["consistent"])
         self.assertEqual(names["name_count"], 3)
+
+    def test_one_high_risk_check_is_not_averaged_into_standard_review(self):
+        breakdown = {name: {"score": 0, "level": "LOW"} for name in PARSERS}
+        low = generate_recommendation({"overall_risk_level": "LOW", "breakdown": breakdown})
+        self.assertEqual(low["final_recommendation"], "STANDARD_REVIEW")
+        breakdown["fraud"] = {"score": 60, "level": "HIGH"}
+        high = generate_recommendation({"overall_risk_level": "LOW", "breakdown": breakdown})
+        self.assertEqual(high["final_recommendation"], "MANUAL_REVIEW")
+        self.assertIn("fraud", high["rationale"])
+        self.assertEqual(high["settlement_amount"], 0)
+
+    def test_claim_above_vehicle_valuation_needs_review(self):
+        registration, customer, policy = CLAIM["vehicle_registration"], CLAIM["customer_id"], CLAIM["policy_number"]
+        plan = [
+            ("check_entity_blacklist", {"entity_type": "Customer", "entity_id": customer}),
+            ("check_entity_blacklist", {"entity_type": "Vehicle", "entity_id": registration}),
+            ("evaluate_fraud_rules", {"customer_id": customer, "vehicle_reg": registration, "policy_number": policy}),
+        ]
+        for amount, level in ((45000, "LOW"), (3400000, "UNKNOWN")):
+            with self.subTest(amount=amount), patch.object(fraud_investigation, "invoke_with_fallback", scripted_model(plan + [
+                ("cross_reference_claim", {"customer_id": customer, "claim_amount": amount, "market_value": CLAIM["market_value"]}),
+            ])):
+                result = fraud_investigation.compiled_fraud_investigation.invoke({**CLAIM, "claim_amount": amount})
+            self.assertEqual(result["fraud_risk_level"], level)
+        self.assertIn("106% of the vehicle valuation", result["findings"][0])
 
     def test_older_quote_requires_an_adjuster(self):
         with patch.object(damage_assessment, "invoke_with_fallback", scripted_model([

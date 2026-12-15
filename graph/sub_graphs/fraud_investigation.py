@@ -5,7 +5,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
-from graph.evidence import missing_tool_evidence, require_evidence
+from graph.evidence import missing_tool_evidence, require_evidence, tool_result
 from graph.investigation_limits import should_run_tools
 from graph.llm import invoke_with_fallback, summarize_with_fallback
 from graph.fraud.state import FraudOutputState
@@ -289,6 +289,11 @@ def parse_output(state: FraudInvestigationState) -> dict:
     ])
     if state.get("market_value", 0) <= 0:
         gaps.append("vehicle valuation is unavailable")
+    comparison = tool_result(messages, "cross_reference_claim", {
+        "claim_amount": state.get("claim_amount"), "market_value": state.get("market_value"),
+    })
+    if comparison is not None and comparison.get("ratio_pct", 0) > 100:
+        gaps.append(f"claim amount is {comparison['ratio_pct']:.0f}% of the vehicle valuation; confirm the loss and indemnity limit")
 
     result = {
         "entity_blacklisted": data["entity_blacklisted"],
