@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from backend.auth import seed_officers
 from backend.config import DEMO_OFFICERS, settings
@@ -357,6 +357,48 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
             "decision": "REJECT", "notes": "Rejected after reviewing the evidence.", "investigation_id": INVESTIGATION_ID,
         })
         self.assertEqual(busy.status_code, 409)
+
+    async def decide_concurrently(self, claim_id: str, requests: list[tuple[AsyncClient, dict]]) -> list:
+        """Send decisions that all read the claim before any of them updates it."""
+        gate = asyncio.Barrier(len(requests))
+
+        class GatedSession(AsyncSession):
+            async def get(self, entity, *args, **kwargs):
+                found = await super().get(entity, *args, **kwargs)
+                if entity is Claim:
+                    await gate.wait()
+                return found
+
+        gated = async_sessionmaker(self.engine, class_=GatedSession, expire_on_commit=False)
+
+        async def database():
+            async with gated() as session:
+                yield session
+
+        path = f"/api/dashboard/claims/{claim_id}/decision"
+        with patch.dict(app.dependency_overrides, {investigation.get_db: database}):
+            return await asyncio.wait_for(
+                asyncio.gather(*(client.post(path, json=body) for client, body in requests)), timeout=30,
+            )
+
+    async def test_interleaved_decisions_never_fail_with_a_server_error(self):
+        decision = {"decision": "APPROVE", "notes": "", "investigation_id": INVESTIGATION_ID}
+        # The same officer submits twice (a double click): one decision, one replay.
+        claim_id = await self.create_claim_for("STANDARD_REVIEW", "LOW")
+        responses = await self.decide_concurrently(claim_id, [(self.client, decision), (self.client, decision)])
+        self.assertEqual([response.status_code for response in responses], [200, 200], [r.text for r in responses])
+        events = (await self.client.get(f"/api/claims/{claim_id}/events")).json()
+        self.assertEqual([event["event_type"] for event in events].count("decision_recorded"), 1)
+
+        # Two officers race: one wins, the other is told the claim changed.
+        claim_id = await self.create_claim_for("STANDARD_REVIEW", "LOW")
+        admin = await self.signed_in_client(DEMO_OFFICERS[1])
+        responses = await self.decide_concurrently(claim_id, [(self.client, decision), (admin, decision)])
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 409], [r.text for r in responses])
+        winner = DEMO_OFFICERS[[r.status_code for r in responses].index(200)]["username"]
+        self.assertEqual((await self.claim_snapshot(claim_id))["human_decision_by"], winner)
+        events = (await self.client.get(f"/api/claims/{claim_id}/events")).json()
+        self.assertEqual([event["actor"] for event in events if event["event_type"] == "decision_recorded"], [winner])
 
     async def test_every_claim_route_requires_a_session(self):
         claim_id = await self.create_claim_for("STANDARD_REVIEW", "LOW")
