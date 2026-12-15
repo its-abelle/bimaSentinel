@@ -6,10 +6,11 @@ BimaSentinel is an AI-assisted motor insurance claims investigation prototype fo
 
 - Looks up a sample customer and their policy, then accepts a claim with supporting documents and damage photos, as images or PDFs.
 - Runs seven AI investigators covering the vehicle, policy, customer history, documents, police report, damage, and fraud indicators. Each one calls lookup and verification tools, and damage and fraud checks use the vehicle valuation.
-- Reads PDF attachments. The document investigator reads the text of each page and cites page numbers. Scanned PDFs without a text layer have their first three pages sent to the vision model.
+- Reads PDF attachments in a separate, resource-limited process. A separate extraction step with no tools reads each attachment and returns only checked fields: name, number, date, flags and page numbers. The investigator never sees the raw document text. Scanned PDFs without a text layer have their first three pages sent to the vision model.
 - Records where each piece of evidence came from: the check, the tool, the record or file and page, and whether it was checked, missing, in conflict, or unavailable. The case view groups evidence by check.
-- Routes each claim to standard or manual review. Claims with missing evidence, or with any high-risk check, go to manual review. The system never settles a claim.
-- Gives claims officers a queue and a case view for reviewing evidence and recording a decision. Decisions need the reviewer’s name. Rejections, approvals of manual-review claims, and claims with unknown, high or critical risk also need notes of at least 20 characters. Each completed investigation and decision is kept in an audit trail shown on the case.
+- Routes each claim to standard or manual review. Claims with missing evidence, or with any high-risk check, go to manual review. Every document attachment needs its own complete reading. A name the code cannot match to the claimant, a missing expiry check, a partly read PDF, or two conflicting attachments of one type each count as missing evidence. A known high or critical result stays visible even when other evidence is missing. The system never settles a claim.
+- Requires officers to sign in. Every claim, document, audit and decision endpoint needs a session. The signed-in officer is recorded as the reviewer.
+- Gives claims officers a queue and a case view for reviewing evidence and recording a decision. A decision applies only to the investigation the officer reviewed. If the claim has been re-investigated or has changed since, it is refused. Rejections, conditional approvals (the notes state the conditions), approvals of manual-review claims, and claims with unknown, high or critical risk need notes of at least 20 characters. Each completed investigation, with its findings, evidence and attachment references, and each decision is kept in an audit trail shown on the case.
 - Sends optional SMS notifications through the Africa’s Talking sandbox.
 
 The React, Vite, and Tailwind frontend talks to a FastAPI backend. LangGraph coordinates the investigation, and SQLite stores claim records, decisions, and the audit trail. Use synthetic claims and attachments for local demonstrations.
@@ -44,9 +45,34 @@ uv run --no-sync python -m uvicorn backend.main:app --port 8000
 npm --prefix frontend run dev -- --host 127.0.0.1
 ```
 
-Open the [claim form](http://127.0.0.1:5173/) and look up `CUS-001`. Use the [claims queue](http://127.0.0.1:5173/dashboard) to follow the investigation and record a decision. The [API docs](http://127.0.0.1:8000/docs) list the available endpoints.
+Open the [sign-in page](http://127.0.0.1:5173/login) and sign in. Then open the [claim form](http://127.0.0.1:5173/) and look up `CUS-001`. Use the [claims queue](http://127.0.0.1:5173/dashboard) to follow the investigation and record a decision. The [API docs](http://127.0.0.1:8000/docs) list the available endpoints.
 
 Use **Stop investigation** on a running claim to end that run. You can retry the saved claim and attachments. Each run has a five-minute deadline and a shared budget of 60 text and image model attempts. Set `BIMA_MAX_MODEL_ATTEMPTS` in `.env` to adjust the budget. Agents also exit the tool loop when a response asks only for checks they already ran.
+
+### Officer sign-in
+
+On a local run (`BIMA_ENV=local`, the default), the backend creates two synthetic demo officers when no officer credentials are set:
+
+| Username | Password | Role |
+|---|---|---|
+| `demo.officer` | `demo-officer-pass` | officer |
+| `demo.admin` | `demo-admin-pass` | admin |
+
+These accounts exist only for local demonstrations. Anywhere else, set `BIMA_ENV` to another value, such as `production`. The demo accounts are then disabled. Configure the officers with `BIMA_OFFICER_USERNAME`, `BIMA_OFFICER_PASSWORD` and `BIMA_OFFICER_DISPLAY_NAME`, and `BIMA_ADMIN_USERNAME`, `BIMA_ADMIN_PASSWORD` and `BIMA_ADMIN_DISPLAY_NAME`. On startup, any password that has changed in the environment is updated, and that officer's sessions end.
+
+Passwords are stored as salted scrypt hashes. A session is an HttpOnly, `SameSite=Strict` cookie that lasts eight hours (`BIMA_SESSION_TTL_MINUTES`). The server stores only a hash of the session token. The cookie is marked Secure everywhere except `BIMA_ENV=local`; set `BIMA_COOKIE_SECURE` to override this. CORS allows only `BIMA_FRONTEND_ORIGIN` (default `http://localhost:5173`). The Vite dev server proxies `/api`, so the browser treats the API as the same origin and sends the cookie. Attachments are downloaded through the authenticated `/api/documents/{id}` route only.
+
+### PDF limits
+
+Each PDF is parsed by a worker process (`python -m graph.pdf`), one at a time, under these limits:
+
+- a 20-second time limit (`BIMA_PDF_TIMEOUT_SECONDS`) and a 512 MB memory limit (`BIMA_PDF_MEMORY_MB`);
+- at most 10 MB and 30 pages, checked from the page tree before any text is extracted;
+- at most 4,000 characters a page and 20,000 a document, stopped during extraction.
+
+A PDF that fails, times out or breaks a limit is marked unavailable or too large. It becomes missing evidence, and the claim goes to manual review.
+
+### Other ports
 
 If port `8000` is occupied, start the backend with `--port 8001` and run `BIMA_API_TARGET=http://127.0.0.1:8001 npm --prefix frontend run dev -- --host 127.0.0.1`. Run one backend process per database when trying the investigation workflow.
 
@@ -69,9 +95,25 @@ These checks run without live model or SMS credentials.
 uv run --no-sync python eval/run.py
 ```
 
-The evaluation runs each synthetic scenario in `eval/scenarios/` through the full investigation, offline. Each scenario covers a case such as a routine claim, a loss outside the policy term, a police report mismatch, missing documents, a stale repair quote, a claim above the vehicle value, three high-risk checks, or an unavailable source. The agents follow a scripted tool plan instead of calling a model, so the run needs no credentials and gives the same result each time.
+The evaluation runs each of the 15 synthetic scenarios in `eval/scenarios/` through the full investigation, offline. The scenarios cover:
 
-The command prints expected and actual routing for each case and writes `eval/out/<git-sha>.json`. The file records the code version and hashes of the mock data and rule files. It also includes the routing for each case, a confusion matrix, and the share of evidence that names its source. The command exits with an error if any case is misrouted. A unit test also fails if any incomplete scenario reaches standard review.
+- a routine claim;
+- a loss outside the policy term;
+- a police report mismatch;
+- missing documents;
+- a stale repair quote;
+- claims above the vehicle value, including KES 3,201,000 against KES 3,200,000;
+- one high-risk check, and three;
+- an unavailable source;
+- a conflicting second police abstract;
+- a truncated PDF;
+- a missing expiry check;
+- a PDF with injected instructions;
+- a critical fraud result alongside missing evidence.
+
+The agents follow a scripted tool plan. Attachments are real files, including small PDFs, and the extraction and vision models are replaced by fixed fakes. The run needs no credentials and gives the same result each time. Importing `eval/run.py` changes nothing; credentials are blanked only while the evaluation runs.
+
+Each scenario lists the evidence it requires: a status and reference, or a reason for review. A case passes only when its routing and all of its required evidence are correct. The command writes `eval/out/<git-sha>.json`, with the code version, hashes of the mock data and rule files, per-case results and a confusion matrix. It reports evidence completeness, counting unavailable items as incomplete. At the time of writing, all 15 cases pass. Only 4 of the 15 cases have complete evidence, by design, and 97.2% of evidence items were checked or found in conflict. The command exits with an error if any case fails or if an incomplete case reaches standard review.
 
 ## Explore the architecture
 

@@ -15,8 +15,8 @@ Frontend (React/Vite)  →  FastAPI (backend/)  →  LangGraph (graph/)
 
 - **graph/**: seven LLM tool-calling domain agents (vehicle, policy, customer, document, police, damage, fraud) plus rule-based risk assessment, review routing and a communication step, wired in `graph/main.py` as a single `compiled_main` orchestrator
 - **backend/**: FastAPI with async SQLAlchemy (SQLite), SSE streaming service, file upload, dashboard and audit-trail endpoints
-- **frontend/**: React 19 + TypeScript + Tailwind v4, 3 pages (SubmitClaim, Investigation, Dashboard)
-- **eval/**: offline routing evaluation over synthetic scenarios
+- **frontend/**: React 19 + TypeScript + Tailwind v4, a Login page and 3 signed-in pages (SubmitClaim, Investigation, Dashboard)
+- **eval/**: offline routing and required-evidence evaluation over synthetic scenarios
 
 ## How to run
 
@@ -33,7 +33,9 @@ uv run --no-sync python -m uvicorn backend.main:app --port 8000
 npm --prefix frontend run dev -- --host 127.0.0.1
 ```
 
-Frontend dev server proxies `/api` and `/uploads` to `localhost:8000`.
+Frontend dev server proxies `/api` to `localhost:8000` (same origin, so the session cookie is sent).
+
+Sign in at `/login`. With `BIMA_ENV=local` (default) and no officer variables set, the demo officers are `demo.officer` / `demo-officer-pass` and `demo.admin` / `demo-admin-pass`. Elsewhere set `BIMA_ENV=production` and `BIMA_OFFICER_*` / `BIMA_ADMIN_*` (`_USERNAME`, `_PASSWORD`, `_DISPLAY_NAME`); see `.env.examples`.
 
 ## Key files
 
@@ -41,20 +43,23 @@ Frontend dev server proxies `/api` and `/uploads` to `localhost:8000`.
 |---|---|
 | `graph/main.py` | Main orchestrator — vehicle, policy, customer, document and police start together; damage and fraud wait for the vehicle valuation; all seven fan in to risk → recommendation → communication |
 | `graph/sub_graphs/*.py` | Agent sub-graphs: prompt, tool loop, and `parse_output`, which turns matched tool results into findings and evidence |
-| `graph/evidence.py` | Claim-linked evidence checks and provenance (`domain`, `source`, `ref`, `status`); a domain with gaps becomes UNKNOWN and gets `missing` entries appended |
-| `graph/pdf.py` | PDF text extraction (pypdf) and page rendering for scanned PDFs (pypdfium2, first 3 pages) |
+| `graph/evidence.py` | Claim-linked evidence checks and provenance (`domain`, `source`, `ref`, `status`), anchored to the claim's records; a domain with gaps gets `missing` entries and becomes UNKNOWN unless it passes a known HIGH/CRITICAL `known_level` |
+| `graph/pdf.py` | PDF text extraction (pypdf) and rendering (pypdfium2, first 3 pages) in a one-at-a-time worker process: 20 s, 512 MB, 10 MB, 30 pages, 4,000 chars/page, 20,000 chars total; failures return `status` `unavailable`/`too_large` |
+| `graph/document/tools.py` | Attachment tools; a tool-free extraction call returns only `DocumentExtraction` fields (strict pydantic schema), never raw text |
+| `graph/sub_graphs/document_intelligence.py` | Per-attachment gate: reading, code-side name/number/date checks, expiry per attachment, page coverage, duplicate conflicts |
 | `graph/vision.py` | Groq vision calls for images and rendered PDF pages, limited to the claim's registered attachments |
 | `graph/investigation_limits.py` | Shared model-attempt budget, cancellation, tool-round limit and the registered-attachment check |
-| `graph/aggregator/risk.py` | Rule-based risk aggregation (weighted average, CRITICAL override, 3+ HIGH escalation, UNKNOWN when any check lacks evidence) |
+| `graph/aggregator/risk.py` | Rule-based risk aggregation (weighted average, CRITICAL override, 3+ HIGH escalation, UNKNOWN when any check lacks evidence unless a known CRITICAL stands); breakdown entries carry `complete` |
 | `graph/recommendation/risk.py` | Review routing: `STANDARD_REVIEW` only when overall risk is LOW and no check is HIGH or CRITICAL; everything else is `MANUAL_REVIEW`. Settlement is always 0; an officer decides |
 | `backend/services/agent_service.py` | `run_investigation()` — invokes `compiled_main.astream_events()`, yields SSE, persists results and the `investigation_completed` event |
-| `backend/routers/dashboard.py` | Officer decisions: reviewer name required; notes of 20+ characters for REJECT, APPROVE on MANUAL_REVIEW, or UNKNOWN/HIGH/CRITICAL risk |
+| `backend/auth.py`, `backend/routers/auth.py` | Officer login/logout/me, scrypt hashes, hashed server-side sessions, `current_officer` dependency on every claims/documents/dashboard/customer route |
+| `backend/routers/dashboard.py` | Officer decisions: reviewer is the signed-in officer; body carries the reviewed `investigation_id` (409 if stale or status changed); notes of 20+ characters for REJECT, CONDITIONAL, APPROVE on MANUAL_REVIEW, or UNKNOWN/HIGH/CRITICAL risk; replay only for the same officer, decision, notes and investigation |
 | `backend/routers/claims.py` | Claims API, including `GET /api/claims/{id}/events` (audit trail) |
-| `backend/db/models.py` | ORM: `Claim`, `Document`, `ClaimEvent` |
+| `backend/db/models.py` | ORM: `Claim`, `Document`, `ClaimEvent`, `Officer`, `OfficerSession` |
 | `frontend/src/hooks/useSSE.ts` | React hook that maps SSE events to node progress |
 | `frontend/src/pages/Investigation.tsx` | Case view: progress, domain results, evidence grouped by domain with source and reference |
 | `frontend/src/components/investigation/RecommendationCard.tsx` | Routing, decision form and audit-trail timeline |
-| `eval/run.py` | Offline evaluation; writes `eval/out/<git-sha>.json` |
+| `eval/run.py` | Offline evaluation with real PDF fixtures and fake providers; asserts routing and each scenario's `required_evidence`; writes `eval/out/<git-sha>.json` |
 
 ## Design decisions
 
@@ -62,6 +67,8 @@ Frontend dev server proxies `/api` and `/uploads` to `localhost:8000`.
 - **SQLite** — zero-config, swap to PostgreSQL by changing `DATABASE_URL` in config. `init_db()` upgrades older databases on startup (new tables and columns)
 - **LLM agents, rule-based scoring** — the seven domain agents choose and call their tools with an LLM; risk scores come from the recorded tool results, and aggregation and routing are rule-based so results are predictable
 - **Evidence before risk** — a domain without claim-linked tool evidence is UNKNOWN, which routes the claim to manual review
+- **Attachments are data** — attachment text and images go only to a tool-free extraction call; the investigating agent sees validated fields, and the code re-checks names, numbers and dates against the claim
+- **Authenticated officers** — every claim route needs a session cookie; the audit actor comes from the session, never the request body
 - **Human decision** — the system never approves or rejects; it routes the claim and an officer records the decision
 - **Registries are fixtures** — vehicle, policy, police and fraud lookups read `graph/mock-data/` through repository classes. Live NTSA, police and IMIDS access needs authorization that does not exist yet
 
