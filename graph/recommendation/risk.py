@@ -28,7 +28,8 @@ def generate_recommendation(inputs: dict) -> dict:
         "conditions": conditions,
         "actions": actions,
         "findings": [f"Review routing: {category}"],
-        "evidence": [{"key": "Review routing", "value": category}],
+        "evidence": [{"key": "Review routing", "value": category, "domain": "assessment",
+                      "source": "generate_recommendation", "ref": None, "status": "checked"}],
         "confidence": confidence,
         "summary": rationale,
     }

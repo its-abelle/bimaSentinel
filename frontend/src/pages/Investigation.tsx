@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from "react"
 import { Link, useParams } from "react-router-dom"
 import { ArrowLeft, ArrowUpRight, Check, Circle, FileText, Loader2, Play, Square } from "lucide-react"
 import { getClaim, getInvestigationStreamUrl, listDocuments, startInvestigation, stopInvestigation, uploadDocument } from "@/lib/api"
-import { claimDate, documentLabels, domainLabels, statusLabels } from "@/lib/claimLabels"
+import { claimDate, documentLabels, domainLabels, evidenceStatusLabels, statusLabels } from "@/lib/claimLabels"
 import { useSSE } from "@/hooks/useSSE"
-import type { ClaimResponse } from "@/types/claim"
+import type { ClaimResponse, EvidenceItem } from "@/types/claim"
 import RecommendationCard from "@/components/investigation/RecommendationCard"
 import RiskBadge from "@/components/dashboard/RiskBadge"
 import ImageUpload, { type ClaimAttachment } from "@/components/claim-form/ImageUpload"
@@ -15,6 +15,30 @@ const checks = Object.entries({
   recommendation: "Recommendation",
   communication: "Communications",
 })
+
+const evidenceGroupLabels: Record<string, string> = { ...domainLabels, assessment: "Risk and routing", other: "Other evidence" }
+
+const statusStyles: Record<string, string> = {
+  checked: "text-positive",
+  conflict: "text-negative",
+  missing: "text-negative",
+  unavailable: "text-text-secondary",
+}
+
+function groupEvidence(items: EvidenceItem[]) {
+  const groups = new Map<string, EvidenceItem[]>()
+  for (const item of items) {
+    const domain = typeof item.domain === "string" && item.domain ? item.domain : "other"
+    groups.set(domain, [...(groups.get(domain) ?? []), item])
+  }
+  const order = Object.keys(evidenceGroupLabels)
+  return [...groups.entries()].sort(([a], [b]) => (order.indexOf(a) + 1 || order.length + 1) - (order.indexOf(b) + 1 || order.length + 1))
+}
+
+function evidenceValue(item: EvidenceItem) {
+  if (item.value === undefined) return JSON.stringify(item)
+  return typeof item.value === "object" ? JSON.stringify(item.value) : String(item.value)
+}
 
 function ClaimWorkspace({ id }: { id: string }) {
   const [claim, setClaim] = useState<ClaimResponse | null>(null)
@@ -190,14 +214,36 @@ function ClaimWorkspace({ id }: { id: string }) {
                   {claim.evidence.length > 0 && (
                     <details className="mt-2 rounded-md border border-border px-3 py-2.5">
                       <summary className="cursor-pointer text-sm font-semibold text-primary-light">Recorded evidence ({claim.evidence.length})</summary>
-                      <dl className="mt-3 divide-y divide-border text-sm">
-                        {claim.evidence.map((item, index) => (
-                          <div key={index} className="grid gap-1 break-words py-2 sm:grid-cols-[1fr_1.4fr]">
-                            <dt className="font-medium">{String(item.key ?? item.source ?? "Evidence")}</dt>
-                            <dd className="text-text-secondary">{item.value === undefined ? JSON.stringify(item) : typeof item.value === "object" ? JSON.stringify(item.value) : String(item.value)}</dd>
-                          </div>
+                      <div className="mt-3 space-y-4 text-sm">
+                        {groupEvidence(claim.evidence).map(([domain, items]) => (
+                          <section key={domain} aria-label={evidenceGroupLabels[domain] || domain}>
+                            <h3 className="flex items-center justify-between gap-2 border-b border-border pb-1.5 font-semibold">
+                              {evidenceGroupLabels[domain] || domain}
+                              {items.some((item) => item.status === "missing" || item.status === "conflict") && (
+                                <span className="text-xs font-medium text-negative">Needs review</span>
+                              )}
+                            </h3>
+                            <dl className="divide-y divide-border">
+                              {items.map((item, index) => (
+                                <div key={index} className="grid gap-1 break-words py-2 sm:grid-cols-[1fr_1.4fr]">
+                                  <dt className="font-medium">
+                                    {String(item.key ?? item.source ?? "Evidence")}
+                                    {item.status && <span className={`ml-2 text-xs font-normal ${statusStyles[item.status] ?? ""}`}>{evidenceStatusLabels[item.status] ?? item.status}</span>}
+                                  </dt>
+                                  <dd className="text-text-secondary">
+                                    {evidenceValue(item)}
+                                    {(item.source || item.ref) && (
+                                      <span className="mt-0.5 block font-mono text-xs">
+                                        {[item.source, item.ref].filter(Boolean).join(" · ")}
+                                      </span>
+                                    )}
+                                  </dd>
+                                </div>
+                              ))}
+                            </dl>
+                          </section>
                         ))}
-                      </dl>
+                      </div>
                     </details>
                   )}
                   {!Object.keys(claim.breakdown || {}).length && !claim.findings.length && !claim.evidence.length && (

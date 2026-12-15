@@ -1,5 +1,6 @@
 import json
 import operator
+from pathlib import Path
 from typing import TypedDict, Annotated, Literal
 from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
@@ -261,7 +262,12 @@ def _attachment_evidence(state: DocumentIntelligenceState, tool_msgs: list) -> t
         if is_pdf(path) and (pdf := tool_result(tool_msgs, "read_pdf_document", {"file_path": path})) is not None:
             read = f"text read from {pdf['pages_read']} of {pdf['page_count']} page(s)" if pdf.get("text_layer") else "no text layer; scanned pages need vision analysis"
             findings.append(f"{label} PDF {pdf.get('file_name', '')}: {read}")
-            evidence.append({"key": f"{label} PDF text", "value": read})
+            pages = f"pages 1-{pdf['pages_read']}" if pdf.get("pages_read", 0) > 1 else "page 1"
+            evidence.append({
+                "key": f"{label} PDF text", "value": read, "source": "read_pdf_document",
+                "ref": f"{pdf.get('file_name', '')} {pages}" if pdf.get("text_layer") else pdf.get("file_name", ""),
+                "status": "checked" if pdf.get("text_layer") else "unavailable",
+            })
         analysis = tool_result(tool_msgs, "analyze_document_image", {"image_path": path})
         if analysis is not None:
             pages = _page_list(analysis.get("pages"))
@@ -269,7 +275,11 @@ def _attachment_evidence(state: DocumentIntelligenceState, tool_msgs: list) -> t
             outcome = "consistent" if analysis.get("valid") and not analysis.get("suspicious") else "requires review"
             reason = analysis.get("reason") or ""
             findings.append(f"{label} attachment {outcome}{cited}{': ' + reason if reason else ''}")
-            evidence.append({"key": f"{label} attachment analysis", "value": f"{outcome}{cited}"})
+            evidence.append({
+                "key": f"{label} attachment analysis", "value": f"{outcome}{cited}", "source": "analyze_document_image",
+                "ref": f"{Path(path).name}{' p. ' + pages if pages else ''}",
+                "status": "checked" if outcome == "consistent" else "conflict",
+            })
     return findings, evidence
 
 
@@ -418,7 +428,7 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
-    return require_evidence(result, "document", gaps)
+    return require_evidence(result, "document", gaps, tool_msgs)
 
 
 # ---------------------------------------------------------------------------

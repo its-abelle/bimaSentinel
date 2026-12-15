@@ -305,7 +305,7 @@ def parse_output(state: FraudInvestigationState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
-    return require_evidence(result, "fraud", gaps)
+    return require_evidence(result, "fraud", gaps, messages)
 
 
 # ---------------------------------------------------------------------------

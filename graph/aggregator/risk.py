@@ -83,6 +83,7 @@ def aggregate_risk(inputs: dict) -> dict:
         "confidence": confidence,
         "breakdown": breakdown,
         "findings": findings,
-        "evidence": evidence,
+        "evidence": [{**item, "domain": "assessment", "source": "aggregate_risk", "ref": None, "status": "checked"}
+                     for item in evidence],
         "summary": f"{findings[-1]}. Recommendation: {rec}. {override}",
     }

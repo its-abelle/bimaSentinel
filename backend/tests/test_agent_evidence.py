@@ -7,6 +7,7 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage, ToolMessage
 
 from graph.document.tools import check_claimant_name_consistency
+from graph.evidence import require_evidence
 from graph.fraud.tools import evaluate_fraud_rules
 from graph.investigation_limits import InvestigationBudget, active_budget
 from graph.main import compiled_main
@@ -77,6 +78,31 @@ class AgentEvidenceTests(TestCase):
                 self.assertEqual(result[f"{domain}_risk_level"], "UNKNOWN")
                 self.assertEqual(result[f"{domain}_risk_score"], 0)
                 self.assertTrue(result["evidence"])
+
+    def test_gaps_append_missing_entries_and_keep_domain_evidence(self):
+        lookup = ToolMessage(content=json.dumps({"found": True, "policy_number": "POL-001", "status": "Active"}),
+                             name="lookup_policy", tool_call_id="lookup")
+        result = require_evidence({
+            "policy_risk_score": 10, "policy_risk_level": "LOW",
+            "findings": ["Policy is active"],
+            "evidence": [
+                {"key": "Policy Status", "value": "Active"},
+                {"key": "Coverage Match", "value": "No"},
+            ],
+        }, "policy", ["premium record check"], [lookup])
+        self.assertEqual(result["policy_risk_level"], "UNKNOWN")
+        self.assertEqual(result["findings"], ["Policy needs review: premium record check.", "Policy is active"])
+        status, coverage, missing = result["evidence"]
+        self.assertEqual(status | {}, {"key": "Policy Status", "value": "Active", "domain": "policy",
+                                       "source": "lookup_policy", "ref": "POL-001", "status": "checked"})
+        self.assertEqual((coverage["source"], coverage["status"]), (None, "unavailable"))
+        self.assertEqual((missing["value"], missing["status"], missing["domain"]), ("premium record check", "missing", "policy"))
+
+        coverage_check = ToolMessage(content=json.dumps({"policy_number": "POL-001", "coverage_match": False}),
+                                     name="check_policy_coverage", tool_call_id="coverage")
+        clean = require_evidence({"evidence": [{"key": "Coverage Match", "value": "No"}]}, "policy", [], [coverage_check])
+        self.assertEqual(clean["evidence"][0]["status"], "conflict")
+        self.assertEqual(clean["evidence"][0]["source"], "check_policy_coverage")
 
     def test_claim_linkage_document_inventory_and_loss_date(self):
         policy_number = CLAIM["policy_number"]
@@ -214,4 +240,19 @@ class AgentEvidenceTests(TestCase):
         self.assertEqual(result["final_recommendation"], "STANDARD_REVIEW")
         self.assertEqual(result["settlement_amount"], 0)
         self.assertEqual(missing_abstract["breakdown"]["document"]["level"], "UNKNOWN")
+        statuses = {"checked", "missing", "conflict", "unavailable"}
+        self.assertTrue(all(item["status"] in statuses and item["domain"] for item in result["evidence"]))
+        sourced = [item for item in result["evidence"] if item["source"]]
+        self.assertGreater(len(sourced), len(result["evidence"]) * 0.8, [i for i in result["evidence"] if not i["source"]])
+        self.assertTrue(all(item["status"] != "missing" for item in result["evidence"]))
+        self.assertFalse([item for item in result["evidence"] if item["status"] == "conflict"])
+        police = next(item for item in result["evidence"] if item["key"] == "Report Number")
+        self.assertEqual((police["domain"], police["source"]), ("police", "verify_police_report"))
+        self.assertIn(CLAIM["police_report_number"], police["ref"])
+        vehicle = next(item for item in result["evidence"] if item["key"] == "Policy Match")
+        self.assertEqual((vehicle["value"], vehicle["source"]), ("Yes", "lookup_vehicle_policy"))
+        gaps = [item for item in missing_abstract["evidence"] if item["status"] == "missing"]
+        self.assertTrue(any(item["value"] == "missing attachment: Police Abstract" for item in gaps))
+        self.assertTrue(any(item["domain"] == "document" and item["status"] == "checked"
+                            for item in missing_abstract["evidence"]))
         self.assertEqual(missing_abstract["final_recommendation"], "MANUAL_REVIEW")

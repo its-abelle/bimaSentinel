@@ -425,7 +425,7 @@ def parse_output(state: VehicleIntelligenceState) -> dict:
         "model": data["model"],
         "manufacture_year": data["manufacture_year"],
     }
-    return require_evidence(result, "vehicle", gaps)
+    return require_evidence(result, "vehicle", gaps, messages)
 
 
 # ---------------------------------------------------------------------------

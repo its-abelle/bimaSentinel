@@ -12,6 +12,16 @@ export interface ClaimCreate {
   customer_phone: string
 }
 
+export interface EvidenceItem {
+  key?: string
+  value?: unknown
+  domain?: string
+  source?: string | null
+  ref?: string | null
+  status?: "checked" | "missing" | "conflict" | "unavailable"
+  [field: string]: unknown
+}
+
 export interface ClaimResponse {
   id: string
   status: string
@@ -33,7 +43,7 @@ export interface ClaimResponse {
   settlement_amount: number
   breakdown: Record<string, { score: number; level: string }>
   findings: string[]
-  evidence: Record<string, unknown>[]
+  evidence: EvidenceItem[]
   human_decision: string | null
   human_decision_notes: string
   human_decision_at: string | null

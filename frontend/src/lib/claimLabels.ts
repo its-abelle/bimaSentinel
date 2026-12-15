@@ -32,6 +32,13 @@ export const domainLabels: Record<string, string> = {
   fraud: "Fraud indicators",
 }
 
+export const evidenceStatusLabels: Record<string, string> = {
+  checked: "Checked",
+  missing: "Missing",
+  conflict: "Conflict",
+  unavailable: "Unavailable",
+}
+
 export const documentLabels: Record<string, string> = {
   police_abstract: "Police abstract",
   p50_form: "P50 form",
