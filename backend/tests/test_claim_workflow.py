@@ -284,6 +284,9 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
             claim.investigation_id = INVESTIGATION_ID
             claim.final_recommendation = recommendation
             claim.overall_risk_level = risk_level
+            session.add(ClaimEvent(claim_id=claim_id, event_type="investigation_completed", actor="system", payload={
+                "investigation_id": INVESTIGATION_ID, "recommendation": recommendation, "overall_risk_level": risk_level,
+            }))
             await session.commit()
         return claim_id
 
@@ -311,7 +314,8 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
                 })
                 self.assertEqual(response.status_code, expected, response.text)
                 events = (await self.client.get(f"/api/claims/{claim_id}/events")).json()
-                self.assertEqual(len(events), 1 if expected == 200 else 0)
+                decisions = [event for event in events if event["event_type"] == "decision_recorded"]
+                self.assertEqual(len(decisions), 1 if expected == 200 else 0)
                 status = (await self.client.get(f"/api/claims/{claim_id}")).json()["status"]
                 self.assertEqual(status, "finalized" if expected == 200 else "completed")
 
@@ -342,8 +346,9 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         self.assertEqual(different_notes.status_code, 409)
 
         events = (await self.client.get(f"/api/claims/{claim_id}/events")).json()
-        self.assertEqual([event["actor"] for event in events], [DEMO_OFFICERS[0]["username"]])
-        self.assertEqual(events[0]["payload"]["officer"]["display_name"], DEMO_OFFICERS[0]["display_name"])
+        self.assertEqual([event["actor"] for event in events], ["system", DEMO_OFFICERS[0]["username"]])
+        self.assertEqual(events[1]["payload"]["officer"]["display_name"], DEMO_OFFICERS[0]["display_name"])
+        self.assertEqual(events[1]["payload"]["investigation_event_id"], events[0]["id"])
         claim = await self.claim_snapshot(claim_id)
         self.assertEqual(claim["human_decision_by"], DEMO_OFFICERS[0]["username"])
 
@@ -399,6 +404,49 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.claim_snapshot(claim_id))["human_decision_by"], winner)
         events = (await self.client.get(f"/api/claims/{claim_id}/events")).json()
         self.assertEqual([event["actor"] for event in events if event["event_type"] == "decision_recorded"], [winner])
+
+    async def test_claims_without_a_saved_result_are_rerun_not_decided(self):
+        decision = {"decision": "REJECT", "notes": "Rejected after reviewing the evidence.",
+                    "investigation_id": INVESTIGATION_ID}
+        # A completed claim whose completion event predates investigation ids.
+        orphaned = await self.create_claim_for("MANUAL_REVIEW", "HIGH")
+        # A claim completed before investigation ids existed at all.
+        legacy = await self.create_claim_for("MANUAL_REVIEW", "HIGH")
+        async with self.sessions() as session:
+            await session.execute(text("UPDATE claim_events SET payload = '{}' WHERE claim_id = :id"), {"id": orphaned})
+            await session.execute(text("UPDATE claims SET investigation_id = NULL, status = 'decision_pending' "
+                                       "WHERE id = :id"), {"id": legacy})
+            await session.commit()
+        current = await self.create_claim_for("MANUAL_REVIEW", "HIGH")
+
+        orphan_decision = await self.client.post(f"/api/dashboard/claims/{orphaned}/decision", json=decision)
+        self.assertEqual(orphan_decision.status_code, 409, orphan_decision.text)
+        self.assertIn("Re-run the investigation", orphan_decision.text)
+        self.assertEqual((await self.client.post(f"/api/dashboard/claims/{legacy}/decision", json=decision)).status_code, 409)
+        self.assertEqual([(await self.claim_snapshot(claim_id))["needs_rerun"] for claim_id in (orphaned, legacy, current)],
+                         [True, True, False])
+
+        # A claim with a saved result is not re-investigated.
+        self.assertEqual((await self.client.post(f"/api/claims/{current}/investigate")).json()["status"], "completed")
+        self.assertEqual(self.graph.calls, [])
+
+        for claim_id in (orphaned, legacy):
+            with self.subTest(claim_id=claim_id):
+                started = await self.client.post(f"/api/claims/{claim_id}/investigate")
+                self.assertEqual(started.json()["status"], "investigating", started.text)
+                run = agent_service.active_runs[claim_id]
+                self.graph.release.set()
+                await run.task
+                claim = await self.claim_snapshot(claim_id)
+                self.assertEqual((claim["status"], claim["needs_rerun"]), ("completed", False))
+                events = (await self.client.get(f"/api/claims/{claim_id}/events")).json()
+                rerun = next(event for event in events if event["event_type"] == "investigation_rerun")
+                self.assertEqual((rerun["actor"], rerun["payload"]["investigation_id"]),
+                                 (DEMO_OFFICERS[0]["username"], claim["investigation_id"]))
+                decided = await self.client.post(f"/api/dashboard/claims/{claim_id}/decision", json={
+                    **decision, "investigation_id": claim["investigation_id"], "decision": "APPROVE",
+                })
+                self.assertEqual(decided.status_code, 200, decided.text)
 
     async def test_every_claim_route_requires_a_session(self):
         claim_id = await self.create_claim_for("STANDARD_REVIEW", "LOW")

@@ -26,6 +26,8 @@ export interface ClaimResponse {
   id: string
   status: string
   investigation_id: string | null
+  // Decidable, but no saved investigation result matches this run; it must be investigated again.
+  needs_rerun: boolean
   vehicle_registration: string
   customer_id: string
   policy_number: string

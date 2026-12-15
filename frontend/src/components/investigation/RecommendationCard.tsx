@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react"
 import { Loader2 } from "lucide-react"
 import type { ClaimEvent, ClaimResponse, DecisionBody } from "@/types/claim"
 import { claimDate, decisionLabels, recommendationLabels } from "@/lib/claimLabels"
-import { getClaimEvents, makeDecision } from "@/lib/api"
+import { getClaimEvents, makeDecision, startInvestigation } from "@/lib/api"
 import RiskBadge from "@/components/dashboard/RiskBadge"
 
 const choices = [
@@ -33,6 +33,7 @@ function eventSummary(event: ClaimEvent) {
     const decision = String(payload.decision ?? "")
     return `Decision recorded: ${decisionLabels[decision] || decision}`
   }
+  if (event.event_type === "investigation_rerun") return "Investigation started again: no saved result to decide on"
   return event.event_type.replace(/_/g, " ")
 }
 
@@ -79,6 +80,20 @@ export default function RecommendationCard({ claim, onDecided }: { claim: ClaimR
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
 
+  async function rerun() {
+    if (saving) return
+    setSaving(true)
+    setError("")
+    try {
+      await startInvestigation(claim.id)
+      await onDecided()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not start the investigation.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!choice || saving || notesShort || !claim.investigation_id) return
@@ -121,6 +136,18 @@ export default function RecommendationCard({ claim, onDecided }: { claim: ClaimR
             </p>
           )}
           {claim.human_decision_notes && <p className="mt-2 whitespace-pre-wrap text-sm text-text-secondary">{claim.human_decision_notes}</p>}
+        </div>
+      ) : claim.needs_rerun || !claim.investigation_id ? (
+        <div className="space-y-3 border-t border-border p-5">
+          <h3 className="text-sm font-semibold">Investigation result not saved</h3>
+          <p className="text-sm text-text-secondary">
+            This claim was completed before investigation results were saved for review. Run the investigation again to record a result you can decide on.
+          </p>
+          {error && <p role="alert" className="text-sm text-negative">{error}</p>}
+          <button type="button" onClick={() => void rerun()} disabled={saving}
+            className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-white hover:bg-primary-light disabled:opacity-50">
+            {saving && <Loader2 size={16} className="animate-spin" />} {saving ? "Starting…" : "Run investigation again"}
+          </button>
         </div>
       ) : (
         <form onSubmit={save} className="space-y-4 border-t border-border p-5">

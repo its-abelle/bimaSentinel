@@ -22,6 +22,8 @@ class ClaimResponse(BaseModel):
     id: str
     status: str
     investigation_id: str | None = None
+    # Decidable but without a saved result for its current run (e.g. completed before runs had ids).
+    needs_rerun: bool = False
     vehicle_registration: str
     customer_id: str
     policy_number: str

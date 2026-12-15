@@ -2,12 +2,13 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.auth import current_officer
 from backend.db.database import async_session, get_db
-from backend.db.models import Claim, Document
+from backend.db.models import Claim, ClaimEvent, Document, Officer
+from backend.services.snapshots import needs_rerun_clause
 from graph.document.tools import document_type_label
 from backend.services.agent_service import (
     active_runs,
@@ -23,15 +24,25 @@ router = APIRouter(prefix="/api/claims", tags=["investigation"], dependencies=[D
 
 
 @router.post("/{claim_id}/investigate")
-async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db)):
+async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db),
+                              officer: Officer = Depends(current_officer)):
     investigation_id = str(uuid4())
+    actor = officer.username
+    # Read before the update: a decidable claim may run again only when it has no saved result to decide on.
+    legacy = await db.scalar(select(Claim.status).where(Claim.id == claim_id, needs_rerun_clause()))
     updated = await db.execute(
         update(Claim)
-        .where(Claim.id == claim_id, Claim.status.in_(("pending", "failed", "stopped")))
+        .where(Claim.id == claim_id, or_(Claim.status.in_(("pending", "failed", "stopped")), needs_rerun_clause()))
         .values(status="investigating", investigation_id=investigation_id)
         .returning(Claim)
     )
     claim = updated.scalar_one_or_none()
+    if claim is not None and legacy:
+        db.add(ClaimEvent(claim_id=claim_id, event_type="investigation_rerun", actor=actor, payload={
+            "reason": "The claim had no saved investigation result to decide on.",
+            "previous_status": legacy,
+            "investigation_id": investigation_id,
+        }))
     if claim is None:
         status = await db.scalar(select(Claim.status).where(Claim.id == claim_id))
         if status is None:

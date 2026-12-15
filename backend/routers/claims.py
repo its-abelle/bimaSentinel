@@ -7,6 +7,7 @@ from backend.db.database import get_db
 from backend.db.models import Claim, ClaimEvent
 from backend.schemas.claim import ClaimCreate, ClaimEventResponse, ClaimResponse
 from backend.services.sms_service import notify_customer
+from backend.services.snapshots import needs_rerun
 
 router = APIRouter(prefix="/api/claims", tags=["claims"], dependencies=[Depends(current_officer)])
 
@@ -40,7 +41,9 @@ async def get_claim(claim_id: str, db: AsyncSession = Depends(get_db)):
     claim = result.scalar_one_or_none()
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found")
-    return claim
+    response = ClaimResponse.model_validate(claim)
+    response.needs_rerun = await needs_rerun(db, claim_id)
+    return response
 
 
 @router.get("/{claim_id}/events", response_model=list[ClaimEventResponse])

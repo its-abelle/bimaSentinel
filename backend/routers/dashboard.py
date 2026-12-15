@@ -10,6 +10,7 @@ from backend.db.database import get_db
 from backend.db.models import Claim, ClaimEvent, Officer
 from backend.schemas.claim import ClaimListSummary, DecisionCreate
 from backend.services.sms_service import notify_customer
+from backend.services.snapshots import DECIDABLE_STATUSES, snapshot_event_id
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"], dependencies=[Depends(current_officer)])
 
@@ -22,7 +23,6 @@ DECISION_SMS = {
 
 MIN_DECISION_NOTES = 20
 NOTES_REQUIRED_RISK = ("UNKNOWN", "HIGH", "CRITICAL")
-DECIDABLE_STATUSES = ("completed", "decision_pending")
 
 
 def notes_requirement(decision: str, recommendation: str, risk_level: str) -> str | None:
@@ -67,15 +67,6 @@ async def dashboard_claims(db: AsyncSession = Depends(get_db)):
     return result.scalars().all()
 
 
-async def _investigation_event_id(db: AsyncSession, claim_id: str, investigation_id: str) -> int | None:
-    events = await db.execute(
-        select(ClaimEvent)
-        .where(ClaimEvent.claim_id == claim_id, ClaimEvent.event_type == "investigation_completed")
-        .order_by(ClaimEvent.id.desc())
-    )
-    return next((event.id for event in events.scalars() if (event.payload or {}).get("investigation_id") == investigation_id), None)
-
-
 @router.post("/claims/{claim_id}/decision")
 async def make_decision(
     claim_id: str,
@@ -98,6 +89,13 @@ async def make_decision(
         raise HTTPException(status_code=409, detail="Claim must be in 'completed' status to decide")
     if claim.investigation_id != body.investigation_id:
         raise HTTPException(status_code=409, detail="The claim has a newer investigation. Reload it before deciding.")
+    # A decision is made on a saved result: the investigation_completed event for this exact run.
+    investigation_event_id = await snapshot_event_id(db, claim_id, body.investigation_id)
+    if investigation_event_id is None:
+        raise HTTPException(
+            status_code=409,
+            detail="No saved investigation result matches this claim. Re-run the investigation before deciding.",
+        )
     reason = notes_requirement(body.decision, claim.final_recommendation, claim.overall_risk_level)
     if reason and len(body.notes) < MIN_DECISION_NOTES:
         raise HTTPException(
@@ -107,7 +105,6 @@ async def make_decision(
 
     message = f"BimaSentinel: {DECISION_SMS[body.decision]}"
     reviewed_recommendation, reviewed_risk = claim.final_recommendation, claim.overall_risk_level
-    investigation_event_id = await _investigation_event_id(db, claim_id, body.investigation_id)
     try:
         # Only the snapshot the officer reviewed may be finalized: same investigation, status and routing.
         result = await db.execute(
