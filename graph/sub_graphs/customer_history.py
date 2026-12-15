@@ -343,7 +343,7 @@ def parse_output(state: CustomerHistoryState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
-    return require_evidence(result, "customer", gaps, messages)
+    return require_evidence(result, "customer", gaps, messages, {"customer_id": state.get("customer_id", "")})
 
 
 # ---------------------------------------------------------------------------

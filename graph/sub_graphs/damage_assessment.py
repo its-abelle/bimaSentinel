@@ -326,7 +326,7 @@ def parse_output(state: DamageAssessmentState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
-    return require_evidence(result, "damage", gaps, messages)
+    return require_evidence(result, "damage", gaps, messages, {"registration_number": state.get("vehicle_registration", "")})
 
 
 # ---------------------------------------------------------------------------

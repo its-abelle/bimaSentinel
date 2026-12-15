@@ -175,6 +175,8 @@ def _extract_tool_data(messages: list, state: FraudInvestigationState) -> dict:
             if content.get("blacklisted"):
                 data["entity_blacklisted"] = True
                 data["blacklist_reason"] = content.get("reason", "")
+                # Cite the record that is on the list, not whichever watchlist check ran last.
+                data.setdefault("blacklist_refs", []).append(f"{content.get('entity_type')} {content.get('entity_id')}")
 
         elif tool_name == "evaluate_fraud_rules":
             if (content.get("customer_id"), content.get("vehicle_reg"), content.get("policy_number")) != (
@@ -244,6 +246,9 @@ def parse_output(state: FraudInvestigationState) -> dict:
     for e in risk_result.get("evidence", []):
         if e not in evidence:
             evidence.append(e)
+    for item in evidence:
+        if item.get("key") in ("Blacklisted", "Entity Blacklisted") and data.get("blacklist_refs"):
+            item |= {"source": "check_entity_blacklist", "ref": " / ".join(data["blacklist_refs"]), "status": "checked"}
 
     # 4. Compute deterministic confidence
     confidence = compute_confidence(data)
@@ -292,8 +297,13 @@ def parse_output(state: FraudInvestigationState) -> dict:
     comparison = tool_result(messages, "cross_reference_claim", {
         "claim_amount": state.get("claim_amount"), "market_value": state.get("market_value"),
     })
-    if comparison is not None and comparison.get("ratio_pct", 0) > 100:
-        gaps.append(f"claim amount is {comparison['ratio_pct']:.0f}% of the vehicle valuation; confirm the loss and indemnity limit")
+    # Compare the amounts themselves; the rounded ratio hides small excesses (100.03% rounds to 100.0).
+    if comparison is not None and comparison["market_value"] > 0 and comparison["claim_amount"] > comparison["market_value"]:
+        gaps.append(
+            f"claim amount KES {comparison['claim_amount']:,.0f} is above the vehicle valuation of "
+            f"KES {comparison['market_value']:,.0f} ({comparison['claim_amount'] / comparison['market_value']:.2%}); "
+            "confirm the loss and indemnity limit"
+        )
 
     result = {
         "entity_blacklisted": data["entity_blacklisted"],
@@ -310,7 +320,13 @@ def parse_output(state: FraudInvestigationState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
-    return require_evidence(result, "fraud", gaps, messages)
+    anchors = {
+        "customer_id": customer_id, "vehicle_reg": registration, "registration_number": registration,
+        "policy_number": state.get("policy_number", ""),
+        "claim_amount": state.get("claim_amount"), "market_value": state.get("market_value"),
+    }
+    # Unchecked fraud sources count as no risk, so an elevated level here is a known lower bound.
+    return require_evidence(result, "fraud", gaps, messages, anchors, known_level=risk_result["risk_level"])
 
 
 # ---------------------------------------------------------------------------

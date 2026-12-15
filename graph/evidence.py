@@ -25,10 +25,16 @@ def matching_evidence_messages(messages: list, anchors: dict) -> list[ToolMessag
     return matched
 
 
-def tool_result(messages: list, tool: str, expected: dict) -> dict | None:
+def tool_result(messages: list, tool: str, expected: dict, anchors: dict | None = None) -> dict | None:
+    """The latest successful result of `tool` that has every `expected` value.
+
+    `anchors` are claim identifiers: a result that carries one of these fields must carry the claim's value.
+    """
     for message in reversed(messages):
         if isinstance(message, ToolMessage) and message.name == tool and (result := _tool_payload(message)) is not None:
-            if all(field in result and result[field] == value for field, value in expected.items()):
+            if all(field in result and result[field] == value for field, value in expected.items()) and all(
+                field not in result or result[field] == value for field, value in (anchors or {}).items()
+            ):
                 return result
     return None
 
@@ -144,8 +150,12 @@ def _ref(tool: str, result: dict) -> str | None:
     return " / ".join(dict.fromkeys(values)) or None
 
 
-def attach_provenance(evidence: list[dict], domain: str, messages: list) -> list[dict]:
-    """Label each evidence item with its domain, source tool, record reference and status."""
+def attach_provenance(evidence: list[dict], domain: str, messages: list, anchors: dict | None = None) -> list[dict]:
+    """Label each evidence item with its domain, source tool, record reference and status.
+
+    Items that already carry a status were labelled where they were derived and are left as they are.
+    Otherwise the source is the latest matching result for this claim's records (`anchors`).
+    """
     labelled = []
     for item in evidence:
         item = {**item, "domain": item.get("domain") or domain}
@@ -158,7 +168,7 @@ def attach_provenance(evidence: list[dict], domain: str, messages: list) -> list
             else:
                 expected = {"doc_type": key} if domain == "document" and key in _DOCUMENT_TYPES else {}
                 for tool in _sources(domain, key):
-                    if (result := tool_result(messages, tool, expected)) is not None:
+                    if (result := tool_result(messages, tool, expected, anchors)) is not None:
                         source, ref, status = tool, _ref(tool, result), "checked"
                         break
             if status == "checked" and (key.endswith("Match") or key.endswith("Consistency")) \
@@ -172,25 +182,46 @@ def attach_provenance(evidence: list[dict], domain: str, messages: list) -> list
 _DOCUMENT_TYPES = {"ID Card", "Police Abstract", "P50 Form", "KRA PIN Certificate", "Driving License"}
 
 
-def require_evidence(result: dict, domain: str, gaps: list[str], messages: list = ()) -> dict:
-    """Label evidence with its provenance; mark the domain UNKNOWN and add `missing` entries for gaps."""
-    evidence = attach_provenance(result.get("evidence", []), domain, list(messages))
+ELEVATED_LEVELS = ("HIGH", "CRITICAL")
+
+
+def require_evidence(result: dict, domain: str, gaps: list[str], messages: list = (),
+                     anchors: dict | None = None, known_level: str | None = None) -> dict:
+    """Label evidence with its provenance and add `missing` entries for gaps.
+
+    A domain with gaps is UNKNOWN, unless the evidence it did gather already shows HIGH or CRITICAL
+    risk (`known_level`, which must not count unchecked items as risk): that severity is kept, and the
+    `missing` entries still force manual review.
+    """
+    evidence = attach_provenance(result.get("evidence", []), domain, list(messages), anchors)
     if not gaps:
         return {**result, "evidence": evidence}
-    detail = f"{domain.title()} needs review: {'; '.join(gaps)}."
+    preserved = known_level if known_level in ELEVATED_LEVELS else None
+    if preserved:
+        detail = f"{domain.title()} found {preserved} risk and needs review: {'; '.join(gaps)}."
+    else:
+        detail = f"{domain.title()} needs review: {'; '.join(gaps)}."
     findings_field = "findings_list" if domain == "police" else "findings"
     missing = [
         {"key": f"{domain.title()} evidence requiring review", "value": gap,
          "domain": domain, "source": None, "ref": None, "status": "missing"}
         for gap in gaps
     ]
-    return {
-        **result,
+    risk = {} if preserved else {
         f"{domain}_risk_score": 0,
         f"{domain}_risk_level": "UNKNOWN",
         "recommendation": "WARNING",
         "confidence": 0.0,
+    }
+    return {
+        **result,
+        **risk,
         findings_field: [detail, *(finding for finding in result.get(findings_field, []) if finding != detail)],
         "evidence": evidence + missing,
         "summary": detail,
     }
+
+
+def incomplete_domains(evidence: list[dict]) -> set[str]:
+    """Domains with at least one evidence gap."""
+    return {item.get("domain") for item in evidence if item.get("status") == "missing" and item.get("domain")}

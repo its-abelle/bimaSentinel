@@ -16,6 +16,9 @@ def aggregate_risk(inputs: dict) -> dict:
         ("fraud", "fraud_risk_score", "fraud_risk_level"),
     ]
 
+    # Domains with evidence gaps, even where a known elevated severity was kept.
+    incomplete = set(inputs.get("incomplete_domains") or ())
+
     for name, score_key, level_key in agent_fields:
         score = inputs.get(score_key)
         level = inputs.get(level_key, "UNKNOWN")
@@ -32,15 +35,19 @@ def aggregate_risk(inputs: dict) -> dict:
             findings.append(f"{name.title()}: CRITICAL — overriding")
             evidence.append({"key": f"{name.title()} Risk", "value": "CRITICAL"})
 
-    if missing:
-        overall, level, rec = 0, "UNKNOWN", "WARNING"
-        override = f"Checks without a usable risk result: {', '.join(missing)}"
-        findings.append(override)
-    elif "CRITICAL" in levels:
+    gap_domains = [name for name, _, _ in agent_fields if name in missing or name in incomplete]
+    if "CRITICAL" in levels:
+        # A known CRITICAL result stands even while other evidence is incomplete.
         overall = 100
         level = "CRITICAL"
         rec = "FAIL"
         override = "One or more sub-agents returned CRITICAL risk"
+        if gap_domains:
+            override += f"; checks with evidence gaps: {', '.join(gap_domains)}"
+    elif gap_domains:
+        overall, level, rec = 0, "UNKNOWN", "WARNING"
+        override = f"Checks without a usable or complete risk result: {', '.join(gap_domains)}"
+        findings.append(override)
     else:
         weights = {"vehicle": 20, "policy": 15, "customer": 15, "document": 10, "police": 10, "damage": 15, "fraud": 15}
         total_weight = sum(weights.values())
@@ -64,16 +71,16 @@ def aggregate_risk(inputs: dict) -> dict:
             override = f"{high_count} sub-agents returned HIGH risk — escalated to CRITICAL"
 
     confidence = min(overall / 100.0 + 0.3, 1.0) if level in ("CRITICAL", "HIGH") else max(0.5, 1.0 - overall / 100.0)
-    confidence = 0.0 if missing else round(confidence, 2)
+    confidence = 0.0 if gap_domains else round(confidence, 2)
 
     breakdown = {}
     for index, (name, _, _) in enumerate(agent_fields):
-        breakdown[name] = {"score": scores[index], "level": levels[index]}
+        breakdown[name] = {"score": scores[index], "level": levels[index], "complete": name not in gap_domains}
 
-    if not missing:
+    if level != "UNKNOWN":
         evidence.append({"key": "Overall Risk Score", "value": str(overall)})
     evidence.append({"key": "Overall Risk Level", "value": level})
-    findings.append("Overall risk could not be assessed" if missing else f"Overall risk assessment: {level} ({overall}/100)")
+    findings.append("Overall risk could not be assessed" if level == "UNKNOWN" else f"Overall risk assessment: {level} ({overall}/100)")
 
     return {
         "overall_risk_score": overall,

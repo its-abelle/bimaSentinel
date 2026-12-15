@@ -196,13 +196,14 @@ class AgentEvidenceTests(TestCase):
             ("check_entity_blacklist", {"entity_type": "Vehicle", "entity_id": registration}),
             ("evaluate_fraud_rules", {"customer_id": customer, "vehicle_reg": registration, "policy_number": policy}),
         ]
-        for amount, level in ((45000, "LOW"), (3400000, "UNKNOWN")):
+        # 3,201,000 is 100.03% of the valuation, which rounds to 100.0%; the raw amounts decide.
+        for amount, level in ((45000, "LOW"), (3200000, "LOW"), (3201000, "UNKNOWN"), (3400000, "UNKNOWN")):
             with self.subTest(amount=amount), patch.object(fraud_investigation, "invoke_with_fallback", scripted_model(plan + [
                 ("cross_reference_claim", {"customer_id": customer, "claim_amount": amount, "market_value": CLAIM["market_value"]}),
             ])):
                 result = fraud_investigation.compiled_fraud_investigation.invoke({**CLAIM, "claim_amount": amount})
             self.assertEqual(result["fraud_risk_level"], level)
-        self.assertIn("106% of the vehicle valuation", result["findings"][0])
+        self.assertIn("KES 3,400,000 is above the vehicle valuation of KES 3,200,000 (106.25%)", result["findings"][0])
 
     def test_older_quote_requires_an_adjuster(self):
         with patch.object(damage_assessment, "invoke_with_fallback", scripted_model([
@@ -417,3 +418,57 @@ class DocumentGateTests(TestCase):
         item = next(item for item in result["evidence"] if item["key"] == "Police Abstract attachment analysis")
         self.assertEqual(item["ref"], "abstract.pdf p. 1, 2")
         self.assertEqual(item["status"], "checked")
+
+
+class SeverityAndProvenanceTests(TestCase):
+    def test_known_critical_severity_survives_an_evidence_gap(self):
+        result = require_evidence({
+            "fraud_risk_score": 100, "fraud_risk_level": "CRITICAL", "findings": ["Entity blacklisted"], "evidence": [],
+        }, "fraud", ["vehicle watchlist check"], [], known_level="CRITICAL")
+        self.assertEqual((result["fraud_risk_level"], result["fraud_risk_score"]), ("CRITICAL", 100))
+        self.assertIn("found CRITICAL risk and needs review", result["findings"][0])
+        self.assertEqual(result["evidence"][-1]["status"], "missing")
+        # Without a known elevated level the domain is still UNKNOWN.
+        unknown = require_evidence({"fraud_risk_level": "LOW", "evidence": []}, "fraud", ["x"], [], known_level="LOW")
+        self.assertEqual(unknown["fraud_risk_level"], "UNKNOWN")
+
+    def test_aggregation_keeps_severity_and_still_forces_manual_review(self):
+        from graph.aggregator.risk import aggregate_risk
+
+        levels = {name: ("LOW", 5) for name in PARSERS}
+        for elevated, score, overall in (("CRITICAL", 100, "CRITICAL"), ("HIGH", 60, "UNKNOWN")):
+            with self.subTest(elevated=elevated):
+                inputs = {f"{name}_risk_level": level for name, (level, _) in levels.items()}
+                inputs |= {f"{name}_risk_score": value for name, (_, value) in levels.items()}
+                inputs |= {"fraud_risk_level": elevated, "fraud_risk_score": score, "incomplete_domains": {"fraud"}}
+                result = aggregate_risk(inputs)
+                self.assertEqual(result["breakdown"]["fraud"], {"score": score, "level": elevated, "complete": False})
+                self.assertEqual(result["overall_risk_level"], overall)
+                self.assertIn("fraud", result["override_reason"])
+                self.assertEqual(result["confidence"], 0.0)
+                routing = generate_recommendation(result)
+                self.assertEqual(routing["final_recommendation"], "MANUAL_REVIEW")
+        breakdown = {name: {"score": 0, "level": "LOW", "complete": name != "police"} for name in PARSERS}
+        self.assertEqual(generate_recommendation({"overall_risk_level": "LOW", "breakdown": breakdown})["final_recommendation"],
+                         "MANUAL_REVIEW")
+
+    def test_watchlist_provenance_cites_the_record_that_hit(self):
+        customer, registration = CLAIM["customer_id"], CLAIM["vehicle_registration"]
+        hit = {"entity_type": "Customer", "entity_id": customer, "blacklisted": True, "reason": "Synthetic watchlist entry"}
+        clear = {"entity_type": "Vehicle", "entity_id": registration, "blacklisted": False}
+        messages = [
+            ToolMessage(content=json.dumps(hit), name="check_entity_blacklist", tool_call_id="customer"),
+            ToolMessage(content=json.dumps(clear), name="check_entity_blacklist", tool_call_id="vehicle"),
+        ]
+        result = fraud_investigation.parse_output({**CLAIM, "messages": messages})
+        item = next(item for item in result["evidence"] if item["key"] in ("Blacklisted", "Entity Blacklisted"))
+        self.assertEqual((item["source"], item["ref"]), ("check_entity_blacklist", f"Customer {customer}"))
+
+    def test_provenance_ignores_results_for_other_records(self):
+        own = ToolMessage(content=json.dumps({"policy_number": "POL-001", "status": "Active"}),
+                          name="lookup_policy", tool_call_id="own")
+        other = ToolMessage(content=json.dumps({"policy_number": "POL-999", "status": "Lapsed"}),
+                            name="lookup_policy", tool_call_id="other")
+        labelled = require_evidence({"evidence": [{"key": "Policy Status", "value": "Active"}]}, "policy", [],
+                                    [own, other], {"policy_number": "POL-001"})
+        self.assertEqual(labelled["evidence"][0]["ref"], "POL-001")

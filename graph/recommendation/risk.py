@@ -9,8 +9,18 @@ def generate_recommendation(inputs: dict) -> dict:
         if isinstance(entry, dict) and entry.get("level") in ("HIGH", "CRITICAL")
     ]
 
+    incomplete = [
+        name for name, entry in (inputs.get("breakdown") or {}).items()
+        if isinstance(entry, dict) and entry.get("complete") is False
+    ]
+
     category = "MANUAL_REVIEW"
-    if risk_level == "LOW" and elevated:
+    if risk_level == "LOW" and incomplete:
+        # Never reached through aggregate_risk, which reports gaps as UNKNOWN; kept as a second guard.
+        rationale = f"These checks have evidence gaps: {', '.join(incomplete)}."
+        actions = ["Review the incomplete checks"]
+        conditions = ["Obtain or verify the missing evidence before deciding"]
+    elif risk_level == "LOW" and elevated:
         # A single high-risk check must not be averaged away into the standard queue.
         rationale = f"Overall risk is low, but these checks found high risk: {', '.join(elevated)}."
         actions = ["Review the high-risk checks and document the decision"]

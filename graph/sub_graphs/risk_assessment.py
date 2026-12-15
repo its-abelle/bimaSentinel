@@ -4,6 +4,7 @@ from langgraph.graph import StateGraph, START, END
 
 from graph.aggregator.state import AggregatorOutputState
 from graph.aggregator.risk import aggregate_risk
+from graph.evidence import incomplete_domains
 
 
 class RiskAssessmentState(TypedDict):
@@ -52,6 +53,7 @@ def initialize(state: RiskAssessmentState) -> dict:
         ]
         if k in state
     }
+    input_data["incomplete_domains"] = incomplete_domains(state.get("evidence", []))
     result = aggregate_risk(input_data)
     return {"messages": [], **result}
 
