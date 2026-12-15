@@ -4,12 +4,17 @@ BimaSentinel is an AI-assisted motor insurance claims investigation prototype fo
 
 ## What it does
 
-- Looks up a sample customer and their policy, then accepts a claim with supporting documents and damage photos.
-- Runs seven checks covering the vehicle, policy, customer history, documents, police report, damage, and fraud indicators. Damage and fraud checks use the vehicle valuation.
-- Streams investigation progress to the browser and saves the findings, evidence, and recommendation. Claims with missing check results go to manual review.
-- Gives claims officers a searchable queue and a case view for reviewing evidence and recording a final decision. Optional SMS notifications use the Africa’s Talking sandbox.
+- Looks up a sample customer and their policy, then accepts a claim with supporting documents and damage photos, as images or PDFs.
+- Runs seven AI investigators covering the vehicle, policy, customer history, documents, police report, damage, and fraud indicators. Each one calls lookup and verification tools, and damage and fraud checks use the vehicle valuation.
+- Reads PDF attachments. The document investigator reads the text of each page and cites page numbers. Scanned PDFs without a text layer have their first three pages sent to the vision model.
+- Records where each piece of evidence came from: the check, the tool, the record or file and page, and whether it was checked, missing, in conflict, or unavailable. The case view groups evidence by check.
+- Routes each claim to standard or manual review. Claims with missing evidence, or with any high-risk check, go to manual review. The system never settles a claim.
+- Gives claims officers a queue and a case view for reviewing evidence and recording a decision. Decisions need the reviewer’s name. Rejections, approvals of manual-review claims, and claims with unknown, high or critical risk also need notes of at least 20 characters. Each completed investigation and decision is kept in an audit trail shown on the case.
+- Sends optional SMS notifications through the Africa’s Talking sandbox.
 
-The React, Vite, and Tailwind frontend talks to a FastAPI backend. LangGraph coordinates the investigation, and SQLite stores claim records and decisions. Registry lookups use bundled mock data. Use synthetic claims and attachments for local demonstrations.
+The React, Vite, and Tailwind frontend talks to a FastAPI backend. LangGraph coordinates the investigation, and SQLite stores claim records, decisions, and the audit trail. Use synthetic claims and attachments for local demonstrations.
+
+Registry lookups (vehicle, policy, police, and fraud records) use bundled synthetic data behind repository classes. Live access to NTSA, police, and IMIDS records needs authorization that the project does not have. Until it does, results describe the bundled records, not live registries.
 
 The [production-readiness review](docs/production-readiness.md) covers the agent audit, comparable claims systems, and the proposed insurer pilot.
 
@@ -48,6 +53,7 @@ If port `8000` is occupied, start the backend with `--port 8001` and run `BIMA_A
 ## Check changes
 
 ```bash
+export GROQ_API_KEY= GOOGLE_API_KEY= AT_API_KEY= AT_USERNAME=
 uv run --no-sync python -m unittest discover -s backend/tests -v
 uv run --no-sync python graph/notebooks/test_e2e.py
 PYTHONPATH=. uv run --no-sync python graph/notebooks/test_deterministic.py
@@ -56,6 +62,16 @@ npm --prefix frontend run build
 ```
 
 These checks run without live model or SMS credentials.
+
+## Evaluate routing
+
+```bash
+uv run --no-sync python eval/run.py
+```
+
+The evaluation runs each synthetic scenario in `eval/scenarios/` through the full investigation, offline. Each scenario covers a case such as a routine claim, a loss outside the policy term, a police report mismatch, missing documents, a stale repair quote, a claim above the vehicle value, three high-risk checks, or an unavailable source. The agents follow a scripted tool plan instead of calling a model, so the run needs no credentials and gives the same result each time.
+
+The command prints expected and actual routing for each case and writes `eval/out/<git-sha>.json`. The file records the code version and hashes of the mock data and rule files. It also includes the routing for each case, a confusion matrix, and the share of evidence that names its source. The command exits with an error if any case is misrouted. A unit test also fails if any incomplete scenario reaches standard review.
 
 ## Explore the architecture
 
