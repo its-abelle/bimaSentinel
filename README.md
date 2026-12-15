@@ -36,8 +36,11 @@ The dashboard and sample customer lookup work without AI credentials. To run a l
 **Terminal 1 · Backend**
 
 ```bash
-uv run --no-sync python -m uvicorn backend.main:app --port 8000
+BIMA_ENV=local BIMA_DEMO_ACCOUNTS=1 BIMA_COOKIE_SECURE=0 \
+  uv run --no-sync python -m uvicorn backend.main:app --port 8000
 ```
+
+These three variables are for a laptop demo over plain HTTP only. `BIMA_ENV=local` and `BIMA_DEMO_ACCOUNTS=1` together create the demo officers below, and `BIMA_COOKIE_SECURE=0` lets the browser keep the session cookie on `http://127.0.0.1:5173`. Without them the backend starts in production mode: no demo accounts and Secure cookies.
 
 **Terminal 2 · Frontend**
 
@@ -51,16 +54,16 @@ Use **Stop investigation** on a running claim to end that run. You can retry the
 
 ### Officer sign-in
 
-On a local run (`BIMA_ENV=local`, the default), the backend creates two synthetic demo officers when no officer credentials are set:
+With `BIMA_ENV=local` and `BIMA_DEMO_ACCOUNTS=1` both set, the backend creates two synthetic demo officers for any role whose credentials are not set:
 
 | Username | Password | Role |
 |---|---|---|
 | `demo.officer` | `demo-officer-pass` | officer |
 | `demo.admin` | `demo-admin-pass` | admin |
 
-These accounts exist only for local demonstrations. Anywhere else, set `BIMA_ENV` to another value, such as `production`. The demo accounts are then disabled. Configure the officers with `BIMA_OFFICER_USERNAME`, `BIMA_OFFICER_PASSWORD` and `BIMA_OFFICER_DISPLAY_NAME`, and `BIMA_ADMIN_USERNAME`, `BIMA_ADMIN_PASSWORD` and `BIMA_ADMIN_DISPLAY_NAME`. On startup, any password that has changed in the environment is updated, and that officer's sessions end.
+These accounts exist only for local demonstrations. `BIMA_ENV` defaults to `production`, where `BIMA_DEMO_ACCOUNTS` is ignored. Configure real officers with `BIMA_OFFICER_USERNAME`, `BIMA_OFFICER_PASSWORD` and `BIMA_OFFICER_DISPLAY_NAME`, and `BIMA_ADMIN_USERNAME`, `BIMA_ADMIN_PASSWORD` and `BIMA_ADMIN_DISPLAY_NAME`. On startup the officer table is made to match the configuration. A changed password is updated and that officer's sessions end. Any officer that is no longer configured, such as a demo account left in a database from a local run, is disabled and its sessions are revoked. A session whose officer is missing or disabled is rejected.
 
-Passwords are stored as salted scrypt hashes. A session is an HttpOnly, `SameSite=Strict` cookie that lasts eight hours (`BIMA_SESSION_TTL_MINUTES`). The server stores only a hash of the session token. The cookie is marked Secure everywhere except `BIMA_ENV=local`; set `BIMA_COOKIE_SECURE` to override this. CORS allows only `BIMA_FRONTEND_ORIGIN` (default `http://localhost:5173`). The Vite dev server proxies `/api`, so the browser treats the API as the same origin and sends the cookie. Attachments are downloaded through the authenticated `/api/documents/{id}` route only.
+Passwords are stored as salted scrypt hashes. A session is an HttpOnly, `SameSite=Strict` cookie that lasts eight hours (`BIMA_SESSION_TTL_MINUTES`). The server stores only a hash of the session token. The cookie is always marked Secure unless `BIMA_COOKIE_SECURE=0` is set for plain-HTTP local development. CORS allows only `BIMA_FRONTEND_ORIGIN` (default `http://localhost:5173,http://127.0.0.1:5173`). The Vite dev server proxies `/api`, so the browser treats the API as the same origin and sends the cookie. Attachments are downloaded through the authenticated `/api/documents/{id}` route only.
 
 ### PDF limits
 

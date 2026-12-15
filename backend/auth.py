@@ -11,7 +11,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.config import configured_officers, settings
+from backend.config import configured_officers, demo_accounts_enabled, settings
 from backend.db.database import get_db
 from backend.db.models import Officer, OfficerSession
 
@@ -55,6 +55,8 @@ def _token_hash(token: str) -> str:
 
 async def authenticate(db: AsyncSession, username: str, password: str) -> Officer | None:
     officer = await db.scalar(select(Officer).where(Officer.username == username.strip()))
+    if officer is not None and officer.disabled:
+        officer = None
     # scrypt is deliberately slow; keep it off the event loop.
     matched = await asyncio.to_thread(verify_password, password, officer.password_hash if officer else _UNKNOWN_USER_HASH)
     return officer if officer is not None and matched else None
@@ -79,21 +81,40 @@ async def end_session(db: AsyncSession, token: str) -> None:
     await db.commit()
 
 
+async def officer_for_token(db: AsyncSession, token: str | None) -> Officer | None:
+    """The officer behind a live session token: unexpired, and the officer still exists and is enabled."""
+    if not token:
+        return None
+    session = await db.get(OfficerSession, _token_hash(token), populate_existing=True)
+    if session is None or session.expires_at <= _now():
+        return None
+    officer = session.officer
+    if officer is None or officer.disabled:
+        return None
+    return officer
+
+
 async def current_officer(request: Request, db: AsyncSession = Depends(get_db)) -> Officer:
     """Return the signed-in officer, or reject the request with 401."""
-    token = request.cookies.get(settings.SESSION_COOKIE_NAME)
-    session = await db.get(OfficerSession, _token_hash(token)) if token else None
-    if session is None or session.expires_at <= _now():
+    officer = await officer_for_token(db, request.cookies.get(settings.SESSION_COOKIE_NAME))
+    if officer is None:
         raise HTTPException(status_code=401, detail="Sign in to continue.")
-    return session.officer
+    return officer
 
 
 async def seed_officers(sessions: async_sessionmaker) -> None:
-    """Create the configured officers, updating a password that the environment has changed."""
+    """Make the database's officers match the configuration.
+
+    Configured officers are created or re-enabled, and a changed password ends their sessions.
+    Every other officer, such as a demo account from an earlier local run or a removed or renamed
+    officer, is disabled and their sessions are revoked.
+    """
+    if settings.DEMO_ACCOUNTS and not demo_accounts_enabled():
+        logger.warning("BIMA_DEMO_ACCOUNTS is ignored unless BIMA_ENV=local; no demo officers were created.")
     officers = configured_officers()
     if not officers:
         logger.warning("No officers are configured. Set BIMA_OFFICER_USERNAME and BIMA_OFFICER_PASSWORD.")
-        return
+    configured = {entry["username"] for entry in officers}
     async with sessions() as db:
         for entry in officers:
             officer = await db.scalar(select(Officer).where(Officer.username == entry["username"]))
@@ -104,7 +125,19 @@ async def seed_officers(sessions: async_sessionmaker) -> None:
                     role=entry["role"],
                     password_hash=await asyncio.to_thread(hash_password, entry["password"]),
                 ))
-            elif not await asyncio.to_thread(verify_password, entry["password"], officer.password_hash):
+                continue
+            changed = officer.disabled or officer.role != entry["role"]
+            if not await asyncio.to_thread(verify_password, entry["password"], officer.password_hash):
                 officer.password_hash = await asyncio.to_thread(hash_password, entry["password"])
+                changed = True
+            if changed:
                 await db.execute(delete(OfficerSession).where(OfficerSession.officer_id == officer.id))
+            officer.display_name, officer.role, officer.disabled = entry["display_name"], entry["role"], False
+        stale = (await db.scalars(select(Officer).where(Officer.username.not_in(configured)))).all()
+        for officer in stale:
+            if not officer.disabled:
+                logger.warning("Disabling officer %s: not in the current configuration.", officer.username)
+            officer.disabled = True
+        if stale:
+            await db.execute(delete(OfficerSession).where(OfficerSession.officer_id.in_([o.id for o in stale])))
         await db.commit()

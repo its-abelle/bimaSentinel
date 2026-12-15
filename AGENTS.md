@@ -26,8 +26,9 @@ Run these from the repository root.
 uv sync --locked
 npm --prefix frontend ci
 
-# Backend (Terminal 1)
-uv run --no-sync python -m uvicorn backend.main:app --port 8000
+# Backend (Terminal 1); the BIMA_* variables are for a plain-HTTP laptop demo only
+BIMA_ENV=local BIMA_DEMO_ACCOUNTS=1 BIMA_COOKIE_SECURE=0 \
+  uv run --no-sync python -m uvicorn backend.main:app --port 8000
 
 # Frontend (Terminal 2)
 npm --prefix frontend run dev -- --host 127.0.0.1
@@ -35,7 +36,7 @@ npm --prefix frontend run dev -- --host 127.0.0.1
 
 Frontend dev server proxies `/api` to `localhost:8000` (same origin, so the session cookie is sent).
 
-Sign in at `/login`. With `BIMA_ENV=local` (default) and no officer variables set, the demo officers are `demo.officer` / `demo-officer-pass` and `demo.admin` / `demo-admin-pass`. Elsewhere set `BIMA_ENV=production` and `BIMA_OFFICER_*` / `BIMA_ADMIN_*` (`_USERNAME`, `_PASSWORD`, `_DISPLAY_NAME`); see `.env.examples`.
+Sign in at `/login`. With `BIMA_ENV=local` and `BIMA_DEMO_ACCOUNTS=1` (both required) the demo officers are `demo.officer` / `demo-officer-pass` and `demo.admin` / `demo-admin-pass`; `BIMA_COOKIE_SECURE=0` lets the browser keep the session cookie over plain HTTP. `BIMA_ENV` defaults to `production`: no demo accounts and Secure cookies. Configure officers with `BIMA_OFFICER_*` / `BIMA_ADMIN_*` (`_USERNAME`, `_PASSWORD`, `_DISPLAY_NAME`); see `.env.examples`. Startup disables any officer not in the current configuration and revokes its sessions.
 
 ## Key files
 

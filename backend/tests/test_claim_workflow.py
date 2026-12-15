@@ -1,4 +1,8 @@
 import asyncio
+import json
+import os
+import subprocess
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -83,12 +87,24 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
         patches.enter_context(patch.object(sms_service, "dispatch_sms", self.dispatch))
         patches.enter_context(patch.object(settings, "AT_API_KEY", "synthetic-test"))
         self.addAsyncCleanup(agent_service.stop_active_runs)
-        with patch.dict("os.environ", {"BIMA_ENV": "local"}), patch.object(settings, "ENVIRONMENT", "local"):
+        with self.demo_accounts():
             await seed_officers(self.sessions)
         self.client = await self.signed_in_client(DEMO_OFFICERS[0])
 
+    @staticmethod
+    def demo_accounts(enabled: bool = True, environment: str = "local") -> ExitStack:
+        stack = ExitStack()
+        stack.enter_context(patch.object(settings, "ENVIRONMENT", environment))
+        stack.enter_context(patch.object(settings, "DEMO_ACCOUNTS", enabled))
+        return stack
+
+    @staticmethod
+    def new_client() -> AsyncClient:
+        # Session cookies are Secure by default, so the test client talks HTTPS.
+        return AsyncClient(transport=ASGITransport(app=app), base_url="https://localhost")
+
     async def signed_in_client(self, officer: dict) -> AsyncClient:
-        client = AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost")
+        client = self.new_client()
         self.addAsyncCleanup(client.aclose)
         response = await client.post("/api/auth/login", json={"username": officer["username"], "password": officer["password"]})
         self.assertEqual(response.status_code, 200, response.text)
@@ -344,7 +360,7 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
 
     async def test_every_claim_route_requires_a_session(self):
         claim_id = await self.create_claim_for("STANDARD_REVIEW", "LOW")
-        anonymous = AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost")
+        anonymous = self.new_client()
         self.addAsyncCleanup(anonymous.aclose)
         routes = [
             ("GET", "/api/claims"), ("POST", "/api/claims"), ("GET", f"/api/claims/{claim_id}"),
@@ -370,7 +386,7 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
             "username": DEMO_OFFICERS[0]["username"], "password": DEMO_OFFICERS[0]["password"],
         })
         cookie = good.headers["set-cookie"].lower()
-        for attribute in ("httponly", "samesite=strict", "path=/"):
+        for attribute in ("httponly", "samesite=strict", "path=/", "secure"):
             self.assertIn(attribute, cookie)
         me = await anonymous.get("/api/auth/me")
         self.assertEqual(me.json(), {"username": "demo.officer", "display_name": "Demo Officer", "role": "officer"})
@@ -389,12 +405,75 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
 
     create_claim_for = completed_claim
 
+    def test_defaults_are_production_safe(self):
+        # Blank values stop a developer's .env from filling these in.
+        env = {**os.environ, "BIMA_ENV": "", "BIMA_DEMO_ACCOUNTS": "", "BIMA_COOKIE_SECURE": "",
+               "BIMA_OFFICER_USERNAME": "", "BIMA_ADMIN_USERNAME": "", "PYTHONDONTWRITEBYTECODE": "1"}
+        script = (
+            "import json; from backend.config import settings, configured_officers;"
+            "print(json.dumps([settings.ENVIRONMENT, settings.DEMO_ACCOUNTS, settings.SESSION_COOKIE_SECURE,"
+            " configured_officers()]))"
+        )
+        root = Path(__file__).resolve().parents[2]
+        output = subprocess.run([sys.executable, "-c", script], cwd=root, env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(output.stdout), ["production", False, True, []])
+
+    async def test_demo_accounts_need_an_explicit_opt_in(self):
+        officer = DEMO_OFFICERS[0]
+        for enabled, environment in ((False, "local"), (True, "production"), (False, "production")):
+            with self.subTest(enabled=enabled, environment=environment):
+                with self.demo_accounts(enabled, environment):
+                    await seed_officers(self.sessions)
+                # The earlier demo session is revoked and the account cannot sign in.
+                self.assertEqual((await self.client.get("/api/auth/me")).status_code, 401)
+                anonymous = self.new_client()
+                self.addAsyncCleanup(anonymous.aclose)
+                login = await anonymous.post("/api/auth/login", json={
+                    "username": officer["username"], "password": officer["password"],
+                })
+                self.assertEqual(login.status_code, 401)
+                with self.demo_accounts():
+                    await seed_officers(self.sessions)
+                self.client = await self.signed_in_client(officer)
+
+    async def test_officers_removed_from_the_configuration_are_disabled(self):
+        configured = {"BIMA_OFFICER_USERNAME": "synthetic.reviewer", "BIMA_OFFICER_PASSWORD": "synthetic-reviewer-pass",
+                      "BIMA_ADMIN_USERNAME": "", "BIMA_ADMIN_PASSWORD": ""}
+        with patch.dict("os.environ", configured), self.demo_accounts(False, "production"):
+            await seed_officers(self.sessions)
+        self.assertEqual((await self.client.get("/api/claims")).status_code, 401)
+        reviewer = await self.signed_in_client({"username": "synthetic.reviewer", "password": "synthetic-reviewer-pass"})
+        self.assertEqual((await reviewer.get("/api/auth/me")).json()["username"], "synthetic.reviewer")
+        async with self.sessions() as session:
+            rows = dict((await session.execute(text("SELECT username, disabled FROM officers"))).all())
+            sessions = (await session.execute(text(
+                "SELECT o.username FROM officer_sessions s JOIN officers o ON o.id = s.officer_id"))).scalars().all()
+        self.assertEqual(rows, {"demo.officer": 1, "demo.admin": 1, "synthetic.reviewer": 0})
+        self.assertEqual(sessions, ["synthetic.reviewer"])
+
+    async def test_sessions_of_missing_or_disabled_officers_are_rejected(self):
+        self.assertEqual((await self.client.get("/api/claims")).status_code, 200)
+        async with self.sessions() as session:
+            await session.execute(text("UPDATE officers SET disabled = 1 WHERE username = 'demo.officer'"))
+            await session.commit()
+        self.assertEqual((await self.client.get("/api/claims")).status_code, 401)
+        async with self.sessions() as session:
+            await session.execute(text("UPDATE officers SET disabled = 0 WHERE username = 'demo.officer'"))
+            await session.commit()
+        self.assertEqual((await self.client.get("/api/claims")).status_code, 200)
+        async with self.sessions() as session:
+            # SQLite does not enforce the foreign key, so a session can outlive its officer row.
+            await session.execute(text("DELETE FROM officers WHERE username = 'demo.officer'"))
+            await session.commit()
+        self.assertEqual((await self.client.get("/api/claims")).status_code, 401)
+
     async def test_startup_upgrades_older_claims_database(self):
         claim_id = await self.create_claim()
         async with self.engine.begin() as connection:
             await connection.execute(text("DROP TABLE claim_events"))
             await connection.execute(text("ALTER TABLE claims DROP COLUMN document_id_number"))
             await connection.execute(text("ALTER TABLE claims DROP COLUMN investigation_id"))
+            await connection.execute(text("ALTER TABLE officers DROP COLUMN disabled"))
 
         with patch.object(database_module, "engine", self.engine):
             await database_module.init_db()
@@ -408,3 +487,5 @@ class ClaimWorkflowTests(IsolatedAsyncioTestCase):
             session.add(ClaimEvent(claim_id=claim_id, event_type="decision_recorded", actor="demo.officer"))
             await session.commit()
         self.assertEqual(len((await self.client.get(f"/api/claims/{claim_id}/events")).json()), 1)
+        async with self.sessions() as session:
+            self.assertEqual((await session.execute(text("SELECT DISTINCT disabled FROM officers"))).scalars().all(), [0])

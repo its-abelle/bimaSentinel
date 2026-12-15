@@ -32,3 +32,6 @@ async def init_db():
             await conn.exec_driver_sql("ALTER TABLE claims ADD COLUMN investigation_id VARCHAR(36)")
         if "human_decision_by" not in column_names:
             await conn.exec_driver_sql("ALTER TABLE claims ADD COLUMN human_decision_by VARCHAR(100)")
+        officer_columns = await conn.run_sync(lambda sync_conn: inspect(sync_conn).get_columns("officers"))
+        if "disabled" not in {column["name"] for column in officer_columns}:
+            await conn.exec_driver_sql("ALTER TABLE officers ADD COLUMN disabled BOOLEAN NOT NULL DEFAULT 0")

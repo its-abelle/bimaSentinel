@@ -247,6 +247,8 @@ class Officer(Base):
     display_name = Column(String(100), nullable=False)
     role = Column(Enum("officer", "admin", name="officer_role"), nullable=False, default="officer")
     password_hash = Column(String(300), nullable=False)
+    # Set at startup for an officer the environment no longer configures; such officers cannot sign in.
+    disabled = Column(Boolean, nullable=False, default=False, server_default="0")
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC).replace(tzinfo=None))
 
 
