@@ -18,8 +18,10 @@ for _key in ("GROQ_API_KEY", "GOOGLE_API_KEY", "AT_API_KEY", "AT_USERNAME"):
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -94,7 +96,11 @@ DOCUMENTS = {
     "P50 Form": ("p50_form", "P50-FIXTURE01", {"claimant_name": "Synthetic Claimant"}),
     "Driving License": ("driving_license", "DL-FIXTURE01", {"full_name": "Synthetic Claimant"}),
 }
-CLEAN_VISION = {"valid": True, "name_match": True, "completeness": "complete", "suspicious": False, "pages": [1]}
+CLEAN_VISION = {
+    "valid": True, "name_match": True, "extracted_name": "Synthetic Claimant", "document_number": "",
+    "document_date": "", "completeness": "complete", "suspicious": False, "embedded_instructions": False,
+    "reason": "Synthetic fixture.", "pages": [1],
+}
 
 
 def scripted_model(calls: list[tuple[str, dict]]) -> Callable:
@@ -168,7 +174,10 @@ def run_case(scenario: dict) -> dict:
     claim = {**BASE_CLAIM, **scenario.get("claim", {})}
     documents = scenario.get("submitted_documents", list(DOCUMENTS))
     uploaded = scenario.get("uploaded_documents", documents)
-    attachments = {kind: f"/synthetic/{scenario['id']}/{DOCUMENTS[kind][0]}.png" for kind in uploaded}
+    folder = Path(tempfile.mkdtemp(prefix=f"bima-eval-{scenario['id']}-"))
+    attachments = {kind: str(folder / f"{DOCUMENTS[kind][0]}.png") for kind in uploaded}
+    for path in attachments.values():
+        Path(path).write_bytes(b"synthetic attachment")
 
     plans = default_plans(claim, documents, attachments)
     for domain, skipped in scenario.get("skip_tools", {}).items():
@@ -195,8 +204,11 @@ def run_case(scenario: dict) -> dict:
         for name, payload in scenario.get("tool_results", {}).items():
             stack.enter_context(patch.object(TOOLS[name], "func", _synthetic_record(payload)))
         # Any unscripted model call would exceed this budget and fail the case.
-        token = active_budget.set(InvestigationBudget(max_attempts=0))
+        token = active_budget.set(InvestigationBudget(
+            max_attempts=0, allowed_image_paths=frozenset(Path(path).resolve() for path in attachments.values()),
+        ))
         stack.callback(active_budget.reset, token)
+        stack.callback(shutil.rmtree, folder, True)
         result = compiled_main.invoke(state)
 
     evidence = result.get("evidence", [])

@@ -1,6 +1,8 @@
 import json
 from collections.abc import Callable
 from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -44,7 +46,11 @@ DOCUMENTS = [
 ]
 DOCUMENT_RECORDS = [{"doc_type": kind, "fields": fields} for kind, _, fields in DOCUMENTS]
 IMAGE_TYPES = ["id_card", "police_abstract", "p50_form", "driving_license"]
-IMAGE_PATHS = [f"/synthetic/attachments/{kind}.png" for kind in IMAGE_TYPES]
+CLEAN_EXTRACTION = {
+    "valid": True, "name_match": True, "extracted_name": "Synthetic Claimant", "document_number": "",
+    "document_date": "", "completeness": "complete", "suspicious": False, "embedded_instructions": False,
+    "reason": "Synthetic fixture.", "pages": [1],
+}
 PARSERS = {
     "vehicle": vehicle_intelligence,
     "policy": policy_intelligence,
@@ -69,7 +75,14 @@ def scripted_model(calls: list[tuple[str, dict]]) -> Callable:
 
 class AgentEvidenceTests(TestCase):
     def setUp(self):
-        token = active_budget.set(InvestigationBudget(max_attempts=0))
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.image_paths = [str(Path(temporary.name) / f"{kind}.png") for kind in IMAGE_TYPES]
+        for path in self.image_paths:
+            Path(path).write_bytes(b"synthetic attachment")
+        token = active_budget.set(InvestigationBudget(
+            max_attempts=0, allowed_image_paths=frozenset(Path(path).resolve() for path in self.image_paths),
+        ))
         self.addCleanup(active_budget.reset, token)
 
     def test_every_agent_reports_missing_evidence_as_unknown(self):
@@ -195,6 +208,7 @@ class AgentEvidenceTests(TestCase):
         provider.assert_not_called()
 
     def test_full_graph_uses_actual_fixture_tools_and_preserves_the_loss_date(self):
+        IMAGE_PATHS = self.image_paths
         registration = CLAIM["vehicle_registration"]
         customer = CLAIM["customer_id"]
         report = CLAIM["police_report_number"]
@@ -242,9 +256,7 @@ class AgentEvidenceTests(TestCase):
         with ExitStack() as mocks:
             for domain, plan in plans.items():
                 mocks.enter_context(patch.object(PARSERS[domain], "invoke_with_fallback", scripted_model(plan)))
-            mocks.enter_context(patch("graph.document.tools.analyze_image", return_value=json.dumps({
-                "valid": True, "name_match": True, "completeness": "complete", "suspicious": False,
-            })))
+            mocks.enter_context(patch("graph.document.tools.analyze_image", return_value=json.dumps(CLEAN_EXTRACTION)))
             result = compiled_main.invoke({
                 **CLAIM,
                 "documents_submitted": DOCUMENT_RECORDS,
