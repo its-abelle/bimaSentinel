@@ -47,12 +47,12 @@
     },
     "check_customer_claims": {
       "customer_id": "CUS-001",
-      "claim_count_total": 3,
+      "claim_count_total": 4,
       "claim_frequency": "High"
     },
     "check_payment_history": {
       "customer_id": "CUS-001",
-      "payment_defaults": 1,
+      "payment_defaults": 2,
       "payment_history": "Irregular"
     },
     "evaluate_fraud_rules": {
@@ -83,6 +83,31 @@
   },
   "expected": {
     "routing": "MANUAL_REVIEW",
-    "complete": true
-  }
+    "complete": true,
+    "breakdown": {
+      "vehicle": {
+        "level": "HIGH"
+      },
+      "customer": {
+        "level": "HIGH"
+      },
+      "fraud": {
+        "level": "HIGH"
+      }
+    }
+  },
+  "required_evidence": [
+    {
+      "domain": "customer",
+      "key": "Total Claims",
+      "status": "checked",
+      "ref": "CUS-001"
+    },
+    {
+      "domain": "fraud",
+      "key": "Rule SYN-001",
+      "status": "checked",
+      "ref": "CUS-001"
+    }
+  ]
 }

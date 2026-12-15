@@ -5,5 +5,49 @@
   "expected": {
     "routing": "STANDARD_REVIEW",
     "complete": true
-  }
+  },
+  "required_evidence": [
+    {
+      "domain": "document",
+      "key": "ID Card attachment analysis",
+      "status": "checked",
+      "ref": "id_card.png"
+    },
+    {
+      "domain": "document",
+      "key": "Police Abstract attachment analysis",
+      "status": "checked",
+      "ref": "police_abstract.png"
+    },
+    {
+      "domain": "document",
+      "key": "P50 Form attachment analysis",
+      "status": "checked",
+      "ref": "p50_form.png"
+    },
+    {
+      "domain": "document",
+      "key": "Driving License attachment analysis",
+      "status": "checked",
+      "ref": "driving_license.png"
+    },
+    {
+      "domain": "police",
+      "key": "Report Number",
+      "status": "checked",
+      "ref": "OB-2025-001"
+    },
+    {
+      "domain": "vehicle",
+      "key": "Policy Match",
+      "status": "checked",
+      "ref": "KCA 001A"
+    },
+    {
+      "domain": "document",
+      "key": "Document Age",
+      "status": "checked",
+      "ref": "P50 Form"
+    }
+  ]
 }

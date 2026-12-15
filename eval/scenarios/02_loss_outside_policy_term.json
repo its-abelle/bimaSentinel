@@ -14,5 +14,11 @@
   "expected": {
     "routing": "MANUAL_REVIEW",
     "complete": false
-  }
+  },
+  "required_evidence": [
+    {
+      "domain": "policy",
+      "review_reason": "falls outside the policy term"
+    }
+  ]
 }

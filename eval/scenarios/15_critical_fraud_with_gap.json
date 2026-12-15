@@ -1,0 +1,35 @@
+{
+  "id": "critical_fraud_with_gap",
+  "category": "known severity with a gap",
+  "description": "The claimant is on the watchlist (CRITICAL) and the vehicle watchlist check returns no result for this vehicle.",
+  "tool_results": {
+    "check_entity_blacklist": {
+      "blacklisted": true,
+      "entity_type": "Customer",
+      "entity_id": "CUS-001",
+      "reason": "Synthetic watchlist entry"
+    }
+  },
+  "required_evidence": [
+    {
+      "domain": "fraud",
+      "review_reason": "vehicle watchlist check"
+    },
+    {
+      "domain": "fraud",
+      "key": "Entity Blacklisted",
+      "status": "checked",
+      "ref": "Customer CUS-001"
+    }
+  ],
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false,
+    "breakdown": {
+      "fraud": {
+        "level": "CRITICAL",
+        "complete": false
+      }
+    }
+  }
+}

@@ -8,5 +8,13 @@
   "expected": {
     "routing": "MANUAL_REVIEW",
     "complete": true
-  }
+  },
+  "required_evidence": [
+    {
+      "domain": "police",
+      "key": "Vehicle Match",
+      "status": "conflict",
+      "ref": "OB-2025-002"
+    }
+  ]
 }

@@ -1,0 +1,24 @@
+{
+  "id": "missing_expiry_check",
+  "category": "missing check",
+  "description": "Every attachment reads cleanly, but the agent never checks the abstract or P50 dates.",
+  "skip_tools": {
+    "document": [
+      "check_document_expiry"
+    ]
+  },
+  "required_evidence": [
+    {
+      "domain": "document",
+      "review_reason": "Police Abstract attachment police_abstract.png: expiry check"
+    },
+    {
+      "domain": "document",
+      "review_reason": "P50 Form attachment p50_form.png: expiry check"
+    }
+  ],
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  }
+}

@@ -10,5 +10,11 @@
   "expected": {
     "routing": "MANUAL_REVIEW",
     "complete": false
-  }
+  },
+  "required_evidence": [
+    {
+      "domain": "document",
+      "review_reason": "missing attachment: Police Abstract"
+    }
+  ]
 }

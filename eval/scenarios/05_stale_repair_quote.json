@@ -8,5 +8,11 @@
   "expected": {
     "routing": "MANUAL_REVIEW",
     "complete": false
-  }
+  },
+  "required_evidence": [
+    {
+      "domain": "damage",
+      "review_reason": "repair estimate date"
+    }
+  ]
 }

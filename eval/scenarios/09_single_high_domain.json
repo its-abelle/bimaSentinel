@@ -32,5 +32,13 @@
   "expected": {
     "routing": "MANUAL_REVIEW",
     "complete": true
-  }
+  },
+  "required_evidence": [
+    {
+      "domain": "fraud",
+      "key": "Rule SYN-001",
+      "status": "checked",
+      "ref": "CUS-001"
+    }
+  ]
 }

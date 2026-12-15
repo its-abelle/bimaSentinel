@@ -8,5 +8,11 @@
   "expected": {
     "routing": "MANUAL_REVIEW",
     "complete": false
-  }
+  },
+  "required_evidence": [
+    {
+      "domain": "fraud",
+      "review_reason": "is above the vehicle valuation"
+    }
+  ]
 }
