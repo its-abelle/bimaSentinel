@@ -343,10 +343,10 @@ def _review_attachment(label: str, path: str, analysis: dict, state: DocumentInt
     issues = attachment_issues(analysis, state)
     missing = []
     inspected, page_count = analysis.get("pages_inspected", 0), analysis.get("page_count", 0)
-    if analysis.get("truncated") or not isinstance(inspected, int) or inspected < (page_count or 1):
-        missing.append(f"only {inspected} of {page_count} page(s) inspected")
     if analysis.get("pages_missing"):
         missing.append(f"page(s) {_page_list(analysis['pages_missing'])} not inspected")
+    elif analysis.get("truncated") or not isinstance(inspected, int) or inspected < (page_count or 1):
+        missing.append(f"only {inspected} of {page_count} page(s) inspected")
     if analysis.get("rejected_fields"):
         issues.append("extracted text is not a plain name or document number")
     missing += [f"{field.replace('_', ' ')} not extracted" for field in REQUIRED_EXTRACTION_FIELDS.get(label, ())
@@ -429,7 +429,7 @@ def _attachment_review(state: DocumentIntelligenceState, tool_msgs: list) -> tup
         verdict = {"checked": "consistent", "conflict": "requires review", "missing": "incomplete"}[outcome]
         coverage = ""
         if is_pdf(path):
-            mode = "text" if analysis.get("pdf_mode") == "text" else "rendered pages"
+            mode = {"text": "text", "mixed": "text and rendered pages"}.get(analysis.get("pdf_mode"), "rendered pages")
             coverage = f"{mode} read from {inspected} of {analysis.get('page_count', 0)} page(s); "
         # Deterministic wording only: model free text never reaches findings.
         detail = "; ".join(issues + missing) or extraction_audit(analysis)

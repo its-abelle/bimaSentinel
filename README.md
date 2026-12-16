@@ -70,10 +70,10 @@ Passwords are stored as salted scrypt hashes. A session is an HttpOnly, `SameSit
 Each PDF is parsed by a worker process (`python -m graph.pdf`), one at a time, under these limits:
 
 - a 20-second time limit (`BIMA_PDF_TIMEOUT_SECONDS`) and a 512 MB memory limit (`BIMA_PDF_MEMORY_MB`);
-- at most 10 MB and 30 pages, checked from the page tree before any text is extracted;
+- at most 10 MB and 30 pages. The page count is verified by walking the page tree inside the worker; the declared `/Count` is not trusted;
 - at most 4,000 characters a page and 20,000 a document, stopped during extraction.
 
-A PDF that fails, times out or breaks a limit is marked unavailable or too large. It becomes missing evidence, and the claim goes to manual review.
+Coverage is tracked page by page. Pages without a text layer, including scanned pages behind a text cover sheet, are rendered for the vision model, up to three per PDF. Any page that is neither read nor rendered is listed as not inspected, which is an evidence gap. A PDF that fails, times out or breaks a limit is marked unavailable or too large. It becomes missing evidence, and the claim goes to manual review.
 
 ### Other ports
 

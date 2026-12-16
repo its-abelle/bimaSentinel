@@ -20,20 +20,21 @@ from graph.pdf import MAX_VISION_PAGES, PdfUnavailable, is_pdf, render_pdf_pages
 VISION_MODEL = "qwen/qwen3.6-27b"
 
 
-def _attachment_images(path: Path) -> list[tuple[str, bytes]]:
+def _attachment_images(path: Path, pages: list[int] | None = None) -> list[tuple[str, bytes]]:
     if is_pdf(path):
-        return [("image/png", page) for page in render_pdf_pages(path, MAX_VISION_PAGES)]
+        return [("image/png", page) for page in render_pdf_pages(path, MAX_VISION_PAGES, pages)]
     mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
             "gif": "image/gif", "webp": "image/webp"}.get(path.suffix.lower().lstrip("."), "image/jpeg")
     return [(mime, path.read_bytes())]
 
 
-def analyze_image(image_path: str, prompt: str) -> str:
+def analyze_image(image_path: str, prompt: str, pages: list[int] | None = None) -> str:
     """Send an image, or the first pages of a scanned PDF, to Groq vision.
 
     Args:
         image_path: Absolute or relative path to a registered image or PDF attachment.
         prompt: Text prompt describing what to analyze in the image.
+        pages: For a PDF, the page numbers to render (default: the first pages).
 
     Returns:
         The model's response text, or an error message string.
@@ -43,7 +44,7 @@ def analyze_image(image_path: str, prompt: str) -> str:
         return f"Error: {error}"
 
     try:
-        images = _attachment_images(path)
+        images = _attachment_images(path, pages)
         if not images:
             return f"Error: No pages to analyze in {image_path}"
 
@@ -55,7 +56,10 @@ def analyze_image(image_path: str, prompt: str) -> str:
             max_retries=0,
         )
 
-        if len(images) > 1:
+        if pages is not None:
+            numbers = ", ".join(str(page) for page in pages[:len(images)])
+            prompt = f"{prompt}\nThe images are pages {numbers} of one document, in that order. Cite page numbers."
+        elif len(images) > 1:
             prompt = f"{prompt}\nThe images are pages 1 to {len(images)} of one document, in order. Cite page numbers."
         msg = HumanMessage(
             content=[

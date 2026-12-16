@@ -184,6 +184,54 @@ class PdfEvidenceTests(TestCase):
         self.assertEqual((cited["domain"], cited["status"]), ("document", "checked"))
 
 
+class MixedPdfTests(TestCase):
+    """A text cover sheet must not hide scanned pages: each page is read, rendered or reported missing."""
+
+    COVER = "Police Abstract OB-2025-001 cover sheet for Synthetic Claimant"
+
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        folder = Path(temporary.name)
+        self.mixed = write_pdf(folder / "mixed.pdf", [self.COVER, ""])
+        self.long_mixed = write_pdf(folder / "long-mixed.pdf", [self.COVER] + [""] * (MAX_VISION_PAGES + 1))
+        token = active_budget.set(InvestigationBudget(
+            allowed_image_paths=frozenset(path.resolve() for path in (self.mixed, self.long_mixed)),
+            attachment_types={path.resolve(): "police_abstract" for path in (self.mixed, self.long_mixed)},
+        ))
+        self.addCleanup(active_budget.reset, token)
+
+    def read(self, path: Path) -> tuple[dict, object]:
+        with patch("graph.vision.ChatGroq") as provider:
+            provider.return_value.invoke.return_value = extraction_reply(pages=[1, 2])
+            result = json.loads(read_pdf_document.invoke({"file_path": str(path), "doc_type": "P50 Form"}))
+        return result, provider.return_value.invoke.call_args.args[0][0]
+
+    def test_scanned_page_after_a_text_cover_is_rendered(self):
+        result, message = self.read(self.mixed)
+        images = [part for part in message.content if part["type"] == "image_url"]
+        prompt = next(part["text"] for part in message.content if part["type"] == "text")
+        self.assertEqual(len(images), 1)
+        self.assertIn("pages 2 of one document", prompt)
+        self.assertIn(self.COVER, prompt.split("<document>", 1)[1])
+        self.assertEqual((result["pdf_mode"], result["pages_covered"], result["pages_missing"], result["truncated"]),
+                         ("mixed", [1, 2], [], False))
+        # Bound to the registered type, not the type the agent asked for.
+        self.assertEqual(result["doc_type"], "Police Abstract")
+
+    def test_scanned_pages_beyond_the_vision_cap_make_the_check_incomplete(self):
+        result, message = self.read(self.long_mixed)
+        self.assertEqual(len([part for part in message.content if part["type"] == "image_url"]), MAX_VISION_PAGES)
+        last = MAX_VISION_PAGES + 2
+        self.assertEqual((result["pages_rendered"], result["pages_missing"], result["truncated"]),
+                         (list(range(2, last)), [last], True))
+        state = {"customer_name": "Synthetic Claimant", "uploaded_document_paths": [str(self.long_mixed)],
+                 "uploaded_document_types": ["police_abstract"]}
+        message = ToolMessage(content=json.dumps(result), name="read_pdf_document", tool_call_id="read")
+        _, _, gaps = document_intelligence._attachment_review(state, [message])
+        self.assertIn(f"Police Abstract attachment long-mixed.pdf: page(s) {last} not inspected", gaps)
+
+
 class PromptInjectionTests(TestCase):
     """Attachment text is data: it never reaches the agent, and model flags are checked in code."""
 
@@ -273,6 +321,17 @@ class PdfLimitTests(TestCase):
         with self.assertRaises(PdfUnavailable) as raised:
             render_pdf_pages(too_many)
         self.assertEqual(raised.exception.result["status"], "too_large")
+
+    def test_page_count_comes_from_the_page_tree_not_the_declared_count(self):
+        understated = write_pdf(self.folder / "understated.pdf", ["Synthetic page one text", "", "Synthetic page three"])
+        from pypdf import PdfReader, PdfWriter as Writer
+
+        writer = Writer(clone_from=PdfReader(understated))
+        writer._root_object["/Pages"].get_object()[NameObject("/Count")] = NumberObject(1)
+        writer.write(understated)
+        result = extract_pdf_text(understated)
+        self.assertEqual((result["page_count"], result["declared_page_count"], result["pages_read"]), (3, 1, 3))
+        self.assertEqual([page["page"] for page in result["pages"]], [1, 2, 3])
 
     def test_garbage_and_oversized_files_are_unavailable(self):
         garbage = self.folder / "garbage.pdf"

@@ -1,8 +1,10 @@
 """Read PDF attachments for the investigators, in an isolated worker process.
 
-Text-layer PDFs are returned page by page so findings can cite a page. Scanned
-PDFs have no text layer; their first pages are rendered to PNG for the vision
-model.
+Text-layer PDFs are returned page by page so findings can cite a page. The
+page count is verified by walking the page tree; the declared /Count is not
+trusted. Pages without a text layer (a scanned PDF, or scanned pages in a
+mixed one) are rendered to PNG for the vision model, up to MAX_VISION_PAGES;
+any page neither read nor rendered is reported so the check is incomplete.
 
 Claimant PDFs are untrusted. Parsing and rendering run in a separate Python
 process with a wall-clock timeout, CPU and address-space limits, and a page
@@ -62,11 +64,20 @@ def extract_pdf_text(path: str | Path, max_pages: int = MAX_TEXT_PAGES) -> dict:
     return _run_worker({"mode": "text", "path": str(path), "max_pages": max_pages})
 
 
-def render_pdf_pages(path: str | Path, max_pages: int = MAX_VISION_PAGES) -> list[bytes]:
-    """Render the first pages of a PDF to grayscale PNG images. Raises PdfUnavailable on failure."""
-    result = _run_worker({"mode": "render", "path": str(path), "max_pages": max_pages})
+def render_pdf_pages(path: str | Path, max_pages: int = MAX_VISION_PAGES, pages: list[int] | None = None) -> list[bytes]:
+    """Render PDF pages to grayscale PNG images: the listed page numbers, or else the first pages.
+
+    At most `max_pages` are rendered. Raises PdfUnavailable on failure, or if a listed page
+    could not be rendered.
+    """
+    request = {"mode": "render", "path": str(path), "max_pages": max_pages}
+    if pages is not None:
+        request["pages"] = [int(page) for page in pages][:max_pages]
+    result = _run_worker(request)
     if result.get("error"):
         raise PdfUnavailable(result)
+    if pages is not None and result.get("pages_rendered_numbers") != request["pages"]:
+        raise PdfUnavailable(_failure("unavailable", "Requested PDF pages could not be rendered"))
     return [base64.b64decode(image) for image in result["images"]]
 
 
@@ -139,13 +150,45 @@ def _limit_resources(memory_bytes: int, cpu_seconds: int) -> None:
             pass
 
 
+MAX_PAGE_TREE_NODES = 4 * MAX_PDF_PAGES
+
+
 def _declared_page_count(reader) -> int:
-    """Read /Root/Pages/Count without walking the page tree."""
+    """Read /Root/Pages/Count without walking the page tree. Used only to reject early, never trusted."""
     count = reader.trailer["/Root"]["/Pages"]["/Count"]
     count = int(count.get_object() if hasattr(count, "get_object") else count)
     if count < 0:
         raise ValueError("negative page count")
     return count
+
+
+def _verified_page_count(reader) -> int:
+    """Count the leaf pages by walking the page tree, with a node budget and cycle check.
+
+    Stops early at MAX_PDF_PAGES + 1, so a tree that lies about /Count cannot make the walk unbounded.
+    """
+    from pypdf.generic import IndirectObject
+
+    stack = [reader.trailer["/Root"].get_object()["/Pages"]]
+    seen: set = set()
+    pages = nodes = 0
+    while stack:
+        entry = stack.pop()
+        key = (entry.idnum, entry.generation) if isinstance(entry, IndirectObject) else id(entry)
+        if key in seen:
+            raise ValueError("page tree has a cycle")
+        seen.add(key)
+        nodes += 1
+        if nodes > MAX_PAGE_TREE_NODES:
+            raise ValueError("page tree is too large")
+        node = entry.get_object()
+        if "/Kids" in node:
+            stack.extend(reversed(list(node["/Kids"])))
+        else:
+            pages += 1
+            if pages > MAX_PDF_PAGES:
+                break
+    return pages
 
 
 def _page_text(page, limit: int) -> tuple[str, bool]:
@@ -174,9 +217,14 @@ def _extract_text(path: str, max_pages: int) -> dict:
     from pypdf import PdfReader
 
     reader = PdfReader(path)
-    page_count = _declared_page_count(reader)
+    declared = _declared_page_count(reader)
+    if declared > MAX_PDF_PAGES:
+        return {**_failure("too_large", f"PDF has {declared} pages; the limit is {MAX_PDF_PAGES}"), "page_count": declared}
+    page_count = _verified_page_count(reader)
     if page_count > MAX_PDF_PAGES:
-        return {**_failure("too_large", f"PDF has {page_count} pages; the limit is {MAX_PDF_PAGES}"), "page_count": page_count}
+        return {**_failure("too_large", f"PDF has more than {MAX_PDF_PAGES} pages"), "page_count": page_count}
+    if len(reader.pages) != page_count:
+        raise ValueError("page tree is inconsistent")
     pages, total, truncated = [], 0, False
     for index in range(min(page_count, max_pages)):
         remaining = MAX_TOTAL_CHARS - total
@@ -190,7 +238,9 @@ def _extract_text(path: str, max_pages: int) -> dict:
     text_chars = sum(len(page["text"]) for page in pages)
     return {
         "status": "ok",
+        # The page count comes from walking the tree; /Count is reported only when it disagrees.
         "page_count": page_count,
+        **({"declared_page_count": declared} if declared != page_count else {}),
         "pages_read": len(pages),
         "pages": pages,
         "text_layer": text_chars >= MIN_TEXT_CHARS,
@@ -198,16 +248,18 @@ def _extract_text(path: str, max_pages: int) -> dict:
     }
 
 
-def _render(path: str, max_pages: int) -> dict:
+def _render(path: str, max_pages: int, wanted: list[int] | None = None) -> dict:
     import pypdfium2 as pdfium
 
-    images = []
+    images, rendered = [], []
     document = pdfium.PdfDocument(path)
     try:
         page_count = len(document)
         if page_count > MAX_PDF_PAGES:
             return {**_failure("too_large", f"PDF has {page_count} pages; the limit is {MAX_PDF_PAGES}"), "page_count": page_count}
-        for index in range(min(page_count, max_pages)):
+        numbers = wanted if wanted is not None else list(range(1, page_count + 1))
+        for number in [number for number in numbers if 1 <= number <= page_count][:max_pages]:
+            index = number - 1
             page = document[index]
             try:
                 width, height = page.get_size()
@@ -215,13 +267,15 @@ def _render(path: str, max_pages: int) -> dict:
                 bitmap = page.render(scale=scale, grayscale=True)
                 try:
                     images.append(base64.b64encode(_png_from_bitmap(bitmap)).decode())
+                    rendered.append(number)
                 finally:
                     bitmap.close()
             finally:
                 page.close()
     finally:
         document.close()
-    return {"status": "ok", "page_count": page_count, "pages_rendered": len(images), "images": images}
+    return {"status": "ok", "page_count": page_count, "pages_rendered": len(images),
+            "pages_rendered_numbers": rendered, "images": images}
 
 
 def _png_from_bitmap(bitmap) -> bytes:
@@ -252,8 +306,12 @@ def _worker_main() -> int:
     _limit_resources(request["memory_bytes"], request["cpu_seconds"])
     logging.disable(logging.CRITICAL)
     try:
-        handler = _extract_text if request["mode"] == "text" else _render
-        result = handler(request["path"], int(request["max_pages"]))
+        if request["mode"] == "text":
+            result = _extract_text(request["path"], int(request["max_pages"]))
+        else:
+            wanted = request.get("pages")
+            result = _render(request["path"], int(request["max_pages"]),
+                             [int(page) for page in wanted] if wanted is not None else None)
     except MemoryError:
         result = _failure("too_large", "PDF exceeded the memory limit")
     except RecursionError:
