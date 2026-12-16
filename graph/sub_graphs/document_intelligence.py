@@ -19,8 +19,10 @@ from graph.document.tools import (
     identify_missing_documents,
     analyze_document_image,
     read_pdf_document,
+    REQUIRED_EXTRACTION_FIELDS,
     clean_text,
     document_max_age_days,
+    extraction_audit,
     document_type_label,
     missing_document_types,
 )
@@ -42,8 +44,8 @@ You must investigate the following areas systematically:
 
 1. **PDF Attachments** — For every PDF attachment, call `read_pdf_document` with its path, document type and the claimant's name. It returns structured fields (name, number, date, flags, supporting pages), not the document text. Cite the returned page numbers (e.g. "page 2").
 2. **Image Attachments** — Call `analyze_document_image` on every image attachment to extract its fields. Leave damage photos to the damage assessment check.
-3. **Document Format Validation** — For each submitted document, call `validate_document_format` to check the document number format using the document's `doc_type` name (e.g. "ID Card", "Police Abstract", "P50 Form"). Also validate any document number an attachment returned.
-4. **Document Expiry** — For every Police Abstract and P50 Form attachment, call `check_document_expiry` with the `document_date` returned for that attachment. Each attachment needs its own expiry check.
+3. **Document Format Validation** — Call `validate_document_format` for every document number an attachment returned, with that attachment's `doc_type`, and for any document number recorded in the submitted data. The number checked must be the one the attachment shows.
+4. **Document Expiry** — For every Police Abstract and P50 Form attachment, call `check_document_expiry` with the `document_date` returned for that attachment and its `file_path`. Each attachment needs its own expiry check.
 5. **Name Consistency** — Call `check_claimant_name_consistency` with ALL submitted documents (pass as JSON string) to compare name fields across documents.
 6. **Missing Documents** — Call `identify_missing_documents` with the list of submitted documents and the claim type to determine which required documents are absent.
 7. **Finish** — Return after gathering the available evidence. The application computes the risk result from the recorded evidence.
@@ -174,20 +176,39 @@ def should_continue(state: DocumentIntelligenceState) -> Literal["continue", "EN
 # ---------------------------------------------------------------------------
 
 
-def _get_doc_valid_flag(doc_type: str, tool_messages: list) -> bool | None:
-    """Look through tool messages for a validate_document_format call matching the given doc type."""
-    for msg in tool_messages:
-        if not isinstance(msg, ToolMessage):
-            continue
-        if msg.name != "validate_document_format":
+def _format_result(tool_msgs: list, doc_type: str, number: object) -> dict | None:
+    """The latest validate_document_format result for exactly this type and number."""
+    target = _normalized_id(number)
+    if not target:
+        return None
+    for msg in reversed(tool_msgs):
+        if not isinstance(msg, ToolMessage) or msg.name != "validate_document_format" or msg.status == "error":
             continue
         try:
             content = json.loads(msg.content)
-            if content.get("doc_type", "").lower() == doc_type.lower():
-                return content.get("valid", False)
         except (json.JSONDecodeError, TypeError, ValueError):
             continue
+        if not isinstance(content, dict) or str(content.get("doc_type", "")).lower() != doc_type.lower():
+            continue
+        if _normalized_id(content.get("doc_number") or content.get("normalized_number")) == target:
+            return content
     return None
+
+
+def _format_check(doc_type: str, numbers: list, tool_msgs: list) -> tuple[bool | None, list[dict]]:
+    """Format validity of every known number for a type: the claim's own and each attachment's.
+
+    False if any number failed; None if a number was never checked or there is no number to check.
+    Returns the exact results used, for provenance.
+    """
+    wanted = list(dict.fromkeys(_normalized_id(number) for number in numbers if _normalized_id(number)))
+    if not wanted:
+        return None, []
+    results = [_format_result(tool_msgs, doc_type, number) for number in wanted]
+    found = [result for result in results if result is not None]
+    if any(not result.get("valid") for result in found):
+        return False, [result for result in found if not result.get("valid")]
+    return (True if len(found) == len(wanted) else None), found
 
 
 def _get_name_consistency(tool_messages: list) -> bool | None:
@@ -276,10 +297,11 @@ def names_match(extracted: object, claimant: object) -> bool:
 ATTACHMENT_TOOLS = ("read_pdf_document", "analyze_document_image")
 
 
-def attachment_read(tool_msgs: list, path: str) -> tuple[str, dict] | None:
-    """The tool and latest validated extraction for this attachment path."""
+def attachment_read(tool_msgs: list, path: str, label: str | None = None) -> tuple[str, dict] | None:
+    """The tool and latest validated extraction for this attachment path, read as its registered type."""
+    expected = {"file_path": path, "status": "ok", **({"doc_type": label} if label else {})}
     for tool in ATTACHMENT_TOOLS:
-        if (result := tool_result(tool_msgs, tool, {"file_path": path, "status": "ok"})) is not None:
+        if (result := tool_result(tool_msgs, tool, expected)) is not None:
             return tool, result
     return None
 
@@ -309,8 +331,10 @@ def _claim_document_number(label: str, state: DocumentIntelligenceState) -> str:
     return _extract_document_id(label, state.get("documents_submitted", []))
 
 
-def _expiry_result(tool_msgs: list, label: str, document_date: str) -> dict | None:
-    return tool_result(tool_msgs, "check_document_expiry", {"doc_type": label, "document_date": document_date})
+def _expiry_result(tool_msgs: list, label: str, document_date: str, path: str) -> dict | None:
+    """The expiry check for this attachment's own date; results are keyed by attachment, not type and date."""
+    return tool_result(tool_msgs, "check_document_expiry",
+                       {"doc_type": label, "document_date": document_date, "file_path": path})
 
 
 def _review_attachment(label: str, path: str, analysis: dict, state: DocumentIntelligenceState,
@@ -321,10 +345,22 @@ def _review_attachment(label: str, path: str, analysis: dict, state: DocumentInt
     inspected, page_count = analysis.get("pages_inspected", 0), analysis.get("page_count", 0)
     if analysis.get("truncated") or not isinstance(inspected, int) or inspected < (page_count or 1):
         missing.append(f"only {inspected} of {page_count} page(s) inspected")
+    if analysis.get("pages_missing"):
+        missing.append(f"page(s) {_page_list(analysis['pages_missing'])} not inspected")
+    if analysis.get("rejected_fields"):
+        issues.append("extracted text is not a plain name or document number")
+    missing += [f"{field.replace('_', ' ')} not extracted" for field in REQUIRED_EXTRACTION_FIELDS.get(label, ())
+                if not str(analysis.get(field) or "").strip()]
     recorded = _claim_document_number(label, state)
-    number = analysis.get("document_number", "")
+    number = str(analysis.get("document_number") or "").strip()
     if recorded and number and _normalized_id(recorded) != _normalized_id(number):
         issues.append("document number differs from the claim")
+    if number:
+        # The format check must be for the number this attachment actually shows.
+        if (checked := _format_result(tool_msgs, label, number)) is None:
+            missing.append("format check of the extracted document number")
+        elif not checked.get("valid"):
+            issues.append("document number format is invalid")
     document_date = record_date(analysis.get("document_date"))
     incident = record_date(state.get("incident_date"))
     if document_date and document_date > date.today():
@@ -333,8 +369,9 @@ def _review_attachment(label: str, path: str, analysis: dict, state: DocumentInt
         issues.append("document is dated before the incident")
     if document_max_age_days(label) is not None:
         if document_date is None:
-            missing.append("document date not readable for the expiry check")
-        elif (expiry := _expiry_result(tool_msgs, label, analysis["document_date"])) is None:
+            if analysis.get("document_date"):
+                missing.append("document date not readable for the expiry check")
+        elif (expiry := _expiry_result(tool_msgs, label, analysis["document_date"], path)) is None:
             missing.append("expiry check")
         elif expiry.get("expired"):
             issues.append("document has expired")
@@ -370,16 +407,22 @@ def _attachment_review(state: DocumentIntelligenceState, tool_msgs: list) -> tup
             continue
         label = document_type_label(kind)
         name = Path(path).name
-        read = attachment_read(tool_msgs, path)
+        read = attachment_read(tool_msgs, path, label)
         if read is None:
-            gaps.append(f"attachment not read: {label} ({name})")
+            other = attachment_read(tool_msgs, path)
+            if other is not None:
+                gaps.append(f"attachment read as {clean_text(other[1].get('doc_type'), 40) or 'another type'}, "
+                            f"not its registered type: {label} ({name})")
+            else:
+                gaps.append(f"attachment not read: {label} ({name})")
             evidence.append({"key": f"{label} attachment analysis", "value": "not read", "source": None,
                              "ref": name, "status": "missing"})
             continue
         source, analysis = read
         reads.append((label, path, analysis))
         inspected = analysis.get("pages_inspected", 0) if isinstance(analysis.get("pages_inspected"), int) else 0
-        pages = _page_list([page for page in analysis.get("pages") or [] if isinstance(page, int) and page <= inspected])
+        covered = set(analysis.get("pages_covered") or range(1, inspected + 1))
+        pages = _page_list([page for page in analysis.get("pages") or [] if isinstance(page, int) and page in covered])
         cited = f" (page {pages})" if pages else ""
         issues, missing = _review_attachment(label, path, analysis, state, tool_msgs)
         outcome = "conflict" if issues else "missing" if missing else "checked"
@@ -388,7 +431,8 @@ def _attachment_review(state: DocumentIntelligenceState, tool_msgs: list) -> tup
         if is_pdf(path):
             mode = "text" if analysis.get("pdf_mode") == "text" else "rendered pages"
             coverage = f"{mode} read from {inspected} of {analysis.get('page_count', 0)} page(s); "
-        detail = "; ".join(issues + missing) or clean_text(analysis.get("reason"))
+        # Deterministic wording only: model free text never reaches findings.
+        detail = "; ".join(issues + missing) or extraction_audit(analysis)
         findings.append(f"{label} attachment {coverage}{verdict}{cited}{': ' + detail if detail else ''}")
         evidence.append({
             "key": f"{label} attachment analysis", "value": f"{coverage}{verdict}{cited}", "source": source,
@@ -410,13 +454,29 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
 
     tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
 
-    # 1. Extract document validity flags — check against doc types actually submitted
+    # 1. Format validity per submitted type, for the numbers actually known: the claim's own record
+    #    and the number each attachment of that type showed.
     submitted_doc_types = {d.get("doc_type", "") for d in documents if d.get("doc_type")}
-    id_valid = _get_doc_valid_flag("ID Card", tool_msgs) if "ID Card" in submitted_doc_types else None
-    police_abstract_valid = _get_doc_valid_flag("Police Abstract", tool_msgs) if "Police Abstract" in submitted_doc_types else None
-    p50_valid = _get_doc_valid_flag("P50 Form", tool_msgs) if "P50 Form" in submitted_doc_types else None
-    kra_pin_valid = _get_doc_valid_flag("KRA PIN Certificate", tool_msgs) if "KRA PIN Certificate" in submitted_doc_types else None
-    license_valid = _get_doc_valid_flag("Driving License", tool_msgs) if "Driving License" in submitted_doc_types else None
+    extracted_numbers: dict[str, list[str]] = {}
+    for kind, path in zip(state.get("uploaded_document_types", []), state.get("uploaded_document_paths", [])):
+        label = document_type_label(kind)
+        if (read := attachment_read(tool_msgs, path, label)) is not None:
+            extracted_numbers.setdefault(label, []).append(read[1].get("document_number", ""))
+    format_results: dict[str, list[dict]] = {}
+
+    def format_flag(label: str) -> bool | None:
+        if label not in submitted_doc_types:
+            return None
+        flag, used = _format_check(label, [_claim_document_number(label, state), *extracted_numbers.get(label, [])],
+                                   tool_msgs)
+        format_results[label] = used
+        return flag
+
+    id_valid = format_flag("ID Card")
+    police_abstract_valid = format_flag("Police Abstract")
+    p50_valid = format_flag("P50 Form")
+    kra_pin_valid = format_flag("KRA PIN Certificate")
+    license_valid = format_flag("Driving License")
 
     # 2. Name consistency
     name_consistent = _get_name_consistency(tool_msgs)
@@ -455,6 +515,13 @@ def parse_output(state: DocumentIntelligenceState) -> dict:
 
     # 8. Build findings and evidence
     findings, evidence = build_findings_and_evidence(data)
+    for item in evidence:
+        if (used := format_results.get(item["key"])) is not None and "status" not in item:
+            # Provenance comes from the exact results that set the flag.
+            refs = " / ".join(f"{result.get('doc_type')} {result.get('normalized_number') or result.get('doc_number')}"
+                              for result in used)
+            item |= {"source": "validate_document_format" if used else None, "ref": refs or None,
+                     "status": "checked" if used else "unavailable"}
 
     for f in risk_result.get("findings", []):
         if f not in findings:

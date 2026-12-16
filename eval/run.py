@@ -222,9 +222,15 @@ def default_plans(claim: dict, documents: list[str], specs: list[dict]) -> dict[
           "customer_name": claim["customer_name"]})
         for spec in specs
     ]
-    expiry = list(dict.fromkeys(
-        (spec["doc_type"], spec["fields"]["document_date"]) for spec in specs if spec["doc_type"] in DATED_DOCUMENTS
+    # Like a real agent: validate each number an attachment shows, plus any number the claim records
+    # for a type with no attachment, and check each dated attachment's own date.
+    attached = {spec["doc_type"] for spec in specs}
+    numbers = list(dict.fromkeys(
+        [(spec["doc_type"], spec["fields"]["document_number"]) for spec in specs]
+        + [(kind, DOCUMENTS[kind][1]) for kind in documents if kind not in attached]
     ))
+    expiry = [(spec["doc_type"], spec["fields"]["document_date"], spec["path"])
+              for spec in specs if spec["doc_type"] in DATED_DOCUMENTS]
     return {
         "vehicle": [
             ("lookup_vehicle", {"registration_number": registration}),
@@ -260,9 +266,10 @@ def default_plans(claim: dict, documents: list[str], specs: list[dict]) -> dict[
             }),
         ],
         "document": reads + [
-            ("validate_document_format", {"doc_type": kind, "doc_number": DOCUMENTS[kind][1]}) for kind in documents
+            ("validate_document_format", {"doc_type": kind, "doc_number": number}) for kind, number in numbers if number
         ] + [
-            ("check_document_expiry", {"doc_type": kind, "document_date": when}) for kind, when in expiry if when
+            ("check_document_expiry", {"doc_type": kind, "document_date": when, "file_path": path})
+            for kind, when, path in expiry if when
         ] + [("check_claimant_name_consistency", {"documents": json.dumps(records)})],
     }
 
@@ -380,6 +387,7 @@ def run_case(scenario: dict) -> dict:
                 stack.enter_context(patch.object(tools[name], "func", _synthetic_record(payload)))
             budget = InvestigationBudget(
                 max_attempts=len(specs), allowed_image_paths=frozenset(Path(spec["path"]).resolve() for spec in specs),
+                attachment_types={Path(spec["path"]).resolve(): DOCUMENTS[spec["doc_type"]][0] for spec in specs},
             )
             token = active_budget.set(budget)
             stack.callback(active_budget.reset, token)

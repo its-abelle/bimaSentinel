@@ -8,7 +8,7 @@ from langchain_core.tools import tool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from graph.document.repositories import DocumentTypeRepository
-from graph.investigation_limits import attachment_error
+from graph.investigation_limits import attachment_error, registered_attachment_type
 from graph.llm import invoke_with_fallback
 from graph.pdf import MAX_PDF_PAGES, MAX_VISION_PAGES, extract_pdf_text, is_pdf, pages_as_text
 from graph.vision import analyze_image
@@ -39,13 +39,21 @@ def validate_document_format(doc_type: str, doc_number: str) -> str:
 
 
 @tool
-def check_document_expiry(doc_type: str, document_date: str) -> str:
+def check_document_expiry(doc_type: str, document_date: str, file_path: str = "") -> str:
     """Check whether a document has expired based on its issue/incident date and the document type's maximum age.
 
     Parameters:
         doc_type: Type of document (e.g. Police Abstract, P50 Form)
         document_date: Date of the document in YYYY-MM-DD format
+        file_path: The attachment the date was read from. Each attachment needs its own check.
     """
+    if file_path:
+        # The attachment's registered type, not the requested one, decides the age limit.
+        doc_type = document_type_label(registered_attachment_type(file_path) or "") or doc_type
+    return json.dumps({**json.loads(_expiry(doc_type, document_date)), **({"file_path": file_path} if file_path else {})})
+
+
+def _expiry(doc_type: str, document_date: str) -> str:
     entry = _doc_repo.get_by_doc_type(doc_type)
     if not entry:
         return json.dumps({"expired": False, "doc_type": doc_type, "reason": "Unknown document type"})
@@ -266,8 +274,39 @@ def clean_text(value: object, limit: int = MAX_REASON_CHARS) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def validate_extraction(reply: str, pages_inspected: int) -> dict | None:
-    """Validate a model reply against DocumentExtraction; clamp pages and shorten the reason."""
+# Fields each document type must show; a blank one leaves the attachment unverified.
+REQUIRED_EXTRACTION_FIELDS = {
+    "ID Card": ("extracted_name", "document_number"),
+    "Police Abstract": ("extracted_name", "document_number", "document_date"),
+    "P50 Form": ("extracted_name", "document_number", "document_date"),
+    "KRA PIN Certificate": ("extracted_name", "document_number"),
+    "Driving License": ("extracted_name", "document_number"),
+}
+_NAME_PUNCTUATION = set(" .'-")
+_NUMBER_PUNCTUATION = set(" -/.")
+
+
+def _plain_name(value: str) -> str:
+    """A name made of letters, spaces and . ' - only; anything else is not accepted as a name."""
+    text = " ".join(value.split())
+    ok = text and text[0].isalpha() and all(char.isalpha() or char in _NAME_PUNCTUATION for char in text)
+    return text if ok else ""
+
+
+def _plain_number(value: str) -> str:
+    text = " ".join(value.split())
+    ok = text and text[0].isalnum() and all(char.isascii() and (char.isalnum() or char in _NUMBER_PUNCTUATION)
+                                            for char in text)
+    return text if ok else ""
+
+
+def validate_extraction(reply: str, pages_inspected: int | set[int] | list[int]) -> dict | None:
+    """Validate a model reply against DocumentExtraction.
+
+    Cited pages are clamped to the pages actually inspected (a count, or the set of page numbers).
+    The model's free-text `reason` is dropped, and a name or number with characters a document
+    field cannot hold is blanked and listed in `rejected_fields`.
+    """
     parsed = _json_object(reply)
     if parsed is None:
         return None
@@ -275,12 +314,32 @@ def validate_extraction(reply: str, pages_inspected: int) -> dict | None:
         extraction = DocumentExtraction.model_validate(parsed)
     except ValidationError:
         return None
-    result = extraction.model_dump()
-    result["pages"] = sorted({page for page in extraction.pages if page <= pages_inspected})
-    result["reason"] = clean_text(extraction.reason)
-    result["extracted_name"] = clean_text(extraction.extracted_name, 120)
-    result["document_number"] = clean_text(extraction.document_number, 60)
+    covered = set(range(1, pages_inspected + 1)) if isinstance(pages_inspected, int) else set(pages_inspected)
+    result = extraction.model_dump(exclude={"reason"})
+    result["pages"] = sorted({page for page in extraction.pages if page in covered})
+    rejected = []
+    for field, plain in (("extracted_name", _plain_name), ("document_number", _plain_number)):
+        raw = getattr(extraction, field)
+        result[field] = plain(raw)
+        if raw.strip() and not result[field]:
+            rejected.append(field)
+    result["rejected_fields"] = rejected
     return result
+
+
+def extraction_audit(result: dict) -> str:
+    """A fixed-vocabulary description of an extraction, used instead of the model's own wording."""
+    notes = [f"read as {result.get('doc_type') or 'unknown type'}", f"completeness {result.get('completeness')}"]
+    notes.append("valid layout" if result.get("valid") else "layout not valid for this type")
+    if result.get("suspicious") or result.get("embedded_instructions"):
+        notes.append("flagged for tampering or embedded instructions")
+    missing = [field.replace("_", " ") for field in REQUIRED_EXTRACTION_FIELDS.get(result.get("doc_type", ""), ())
+               if not result.get(field)]
+    if missing:
+        notes.append(f"not extracted: {', '.join(missing)}")
+    if result.get("rejected_fields"):
+        notes.append(f"rejected: {', '.join(field.replace('_', ' ') for field in result['rejected_fields'])}")
+    return "; ".join(notes)
 
 
 def _document_prompt(doc_type: str, customer_name: str) -> str:
@@ -321,7 +380,12 @@ def extract_attachment(path: str, doc_type: str, customer_name: str) -> dict:
     Returns an `error` (and `status`) when the attachment cannot be read or the reply fails validation,
     so the document check treats the attachment as a gap.
     """
-    source = {"file_path": path, "image_path": path, "file_name": Path(path).name, "doc_type": clean_text(doc_type, 40)}
+    registered = registered_attachment_type(path)
+    if registered:
+        # Bound in code: the claim's registered type for this file, whatever type the agent asked for.
+        doc_type = document_type_label(registered)
+    source = {"file_path": path, "image_path": path, "file_name": Path(path).name, "doc_type": clean_text(doc_type, 40),
+              "type_registered": bool(registered)}
     if error := attachment_error(path):
         return {"error": error, "status": "unavailable", **source}
     if is_pdf(path):
@@ -350,7 +414,8 @@ def extract_attachment(path: str, doc_type: str, customer_name: str) -> dict:
     extraction = validate_extraction(reply, inspected)
     if extraction is None:
         return {"error": "The extraction did not match the required fields", "status": "unavailable", **source}
-    return {"status": "ok", **extraction, **source}
+    result = {"status": "ok", **extraction, **source}
+    return {**result, "audit": extraction_audit(result)}
 
 
 @tool

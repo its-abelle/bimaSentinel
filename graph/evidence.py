@@ -145,7 +145,8 @@ def _sources(domain: str, key: str) -> tuple[str, ...]:
 
 def _ref(tool: str, result: dict) -> str | None:
     if tool == "validate_document_format":
-        return " ".join(str(part) for part in (result.get("doc_type"), result.get("doc_number")) if part) or None
+        number = result.get("normalized_number") or result.get("doc_number")
+        return " ".join(str(part) for part in (result.get("doc_type"), number) if part) or None
     if tool == "check_document_expiry":
         return " ".join(str(part) for part in (result.get("doc_type"), result.get("document_date")) if part) or None
     values = [str(result[field]) for field in REF_FIELDS if result.get(field)]
