@@ -7,7 +7,8 @@ mixed one) are rendered to PNG for the vision model, up to MAX_VISION_PAGES;
 any page neither read nor rendered is reported so the check is incomplete.
 
 Claimant PDFs are untrusted. Parsing and rendering run in a separate Python
-process with a wall-clock timeout, CPU and address-space limits, and a page
+process with a wall-clock timeout, CPU and address-space limits (the worker
+refuses to parse if it cannot apply them), and a page
 and character budget enforced while reading. Only one worker runs at a time,
 so PDFium is never entered concurrently. A PDF that fails, times out or
 exceeds a limit returns a structured result with ``status`` set to
@@ -27,6 +28,7 @@ import threading
 import zlib
 from pathlib import Path
 
+from graph.investigation_limits import attachment_error
 from graph.logging import logger
 
 MAX_PDF_BYTES = 10 * 1024 * 1024
@@ -87,7 +89,11 @@ def pages_as_text(pages: list[dict]) -> str:
 
 def _run_worker(request: dict, timeout: float | None = None) -> dict:
     timeout = PDF_TIMEOUT_SECONDS if timeout is None else timeout
-    path = Path(request["path"])
+    # The worker runs in another directory, so it gets the resolved, authorized path the parent checked.
+    path = Path(request["path"]).resolve()
+    if error := attachment_error(path):
+        return _failure("unavailable", error)
+    request = {**request, "path": str(path)}
     try:
         size = path.stat().st_size
     except OSError as exc:
@@ -138,16 +144,26 @@ class _PageBudgetReached(Exception):
     pass
 
 
+class _LimitsUnavailable(RuntimeError):
+    pass
+
+
 def _limit_resources(memory_bytes: int, cpu_seconds: int) -> None:
+    """Apply the address-space and CPU limits, or raise _LimitsUnavailable. Never parse without them."""
     try:
         import resource
-    except ImportError:  # not Linux/Unix; the wall-clock timeout still applies
-        return
+    except ImportError:
+        raise _LimitsUnavailable("resource limits are not supported on this platform") from None
     for limit, value in ((resource.RLIMIT_AS, memory_bytes), (resource.RLIMIT_CPU, cpu_seconds)):
         try:
-            resource.setrlimit(limit, (value, value))
-        except (ValueError, OSError):
-            pass
+            _, hard = resource.getrlimit(limit)
+            target = value if hard == resource.RLIM_INFINITY else min(value, hard)
+            resource.setrlimit(limit, (target, target))
+            soft, _ = resource.getrlimit(limit)
+        except (ValueError, OSError) as exc:
+            raise _LimitsUnavailable(f"could not set limit {limit}: {exc}") from None
+        if soft == resource.RLIM_INFINITY or soft > value:
+            raise _LimitsUnavailable(f"limit {limit} is not in force")
 
 
 MAX_PAGE_TREE_NODES = 4 * MAX_PDF_PAGES
@@ -299,12 +315,14 @@ def _png_from_bitmap(bitmap) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b"")
 
 
-def _worker_main() -> int:
-    import logging
-
-    request = json.loads(sys.stdin.read())
-    _limit_resources(request["memory_bytes"], request["cpu_seconds"])
-    logging.disable(logging.CRITICAL)
+def _serve(request: dict) -> dict:
+    """Handle one worker request: apply the limits first, then parse. Fails closed without limits."""
+    try:
+        _limit_resources(request["memory_bytes"], request["cpu_seconds"])
+    except _LimitsUnavailable:
+        return _failure("unavailable", "PDF reader limits could not be applied")
+    if not Path(request["path"]).is_absolute():
+        return _failure("unavailable", "PDF path must be absolute")
     try:
         if request["mode"] == "text":
             result = _extract_text(request["path"], int(request["max_pages"]))
@@ -318,6 +336,15 @@ def _worker_main() -> int:
         result = _failure("unavailable", "PDF structure is too deeply nested")
     except Exception as exc:  # any parser failure is reported, never raised into the service
         result = _failure("unavailable", f"Could not read PDF: {type(exc).__name__}")
+    return result
+
+
+def _worker_main() -> int:
+    import logging
+
+    request = json.loads(sys.stdin.read())
+    logging.disable(logging.CRITICAL)
+    result = _serve(request)
     sys.stdout.write(json.dumps(result))
     sys.stdout.flush()
     return 0

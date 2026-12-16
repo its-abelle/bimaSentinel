@@ -69,7 +69,8 @@ Passwords are stored as salted scrypt hashes. A session is an HttpOnly, `SameSit
 
 Each PDF is parsed by a worker process (`python -m graph.pdf`), one at a time, under these limits:
 
-- a 20-second time limit (`BIMA_PDF_TIMEOUT_SECONDS`) and a 512 MB memory limit (`BIMA_PDF_MEMORY_MB`);
+- a 20-second time limit (`BIMA_PDF_TIMEOUT_SECONDS`) and a 512 MB memory limit (`BIMA_PDF_MEMORY_MB`). If the worker cannot apply its CPU and memory limits, it reports the PDF as unavailable without parsing it;
+- only the resolved absolute path of a registered claim attachment is passed to the worker;
 - at most 10 MB and 30 pages. The page count is verified by walking the page tree inside the worker; the declared `/Count` is not trusted;
 - at most 4,000 characters a page and 20,000 a document, stopped during extraction.
 

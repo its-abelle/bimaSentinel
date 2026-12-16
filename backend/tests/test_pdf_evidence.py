@@ -3,6 +3,7 @@ import subprocess
 from datetime import date, timedelta
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -309,6 +310,54 @@ class PdfLimitTests(TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
+        # These exercise the worker directly, outside an investigation, through the developer opt-in.
+        environment = patch.dict("os.environ", {"BIMA_ALLOW_UNREGISTERED_ATTACHMENTS": "1"})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def test_worker_gets_an_absolute_authorized_path(self):
+        path = write_pdf(self.folder / "relative.pdf", ["Synthetic text for the worker"])
+        with patch.dict("os.environ", {"BIMA_ALLOW_UNREGISTERED_ATTACHMENTS": ""}), \
+                patch("graph.pdf.subprocess.Popen") as worker:
+            refused = extract_pdf_text(path)
+        worker.assert_not_called()
+        self.assertEqual(refused["status"], "unavailable")
+
+        sent = []
+        communicate = subprocess.Popen.communicate
+
+        def record(process, payload=None, timeout=None):
+            sent.append(json.loads(payload))
+            return communicate(process, payload, timeout=timeout)
+
+        with patch.object(subprocess.Popen, "communicate", record):
+            self.assertEqual(extract_pdf_text(path)["status"], "ok")
+        self.assertEqual(sent[0]["path"], str(path.resolve()))
+        # The worker itself refuses a relative path rather than resolving it against its own cwd.
+        request = {"mode": "text", "path": "relative.pdf", "max_pages": 1, "memory_bytes": 1, "cpu_seconds": 1}
+        with patch.object(graph_pdf, "_limit_resources"):
+            self.assertEqual(graph_pdf._serve(request)["error"], "PDF path must be absolute")
+
+    def test_worker_refuses_to_parse_without_resource_limits(self):
+        import resource
+
+        path = write_pdf(self.folder / "limits.pdf", ["Synthetic text"])
+        request = {"mode": "text", "path": str(path.resolve()), "max_pages": 1,
+                   "memory_bytes": graph_pdf.PDF_MEMORY_BYTES, "cpu_seconds": 5}
+        unlimited = (resource.RLIM_INFINITY, resource.RLIM_INFINITY)
+        cases = {
+            "setrlimit fails": [patch.object(resource, "setrlimit", side_effect=OSError("not permitted"))],
+            "limit not in force": [patch.object(resource, "setrlimit"),
+                                   patch.object(resource, "getrlimit", return_value=unlimited)],
+        }
+        for name, patches in cases.items():
+            with self.subTest(name), ExitStack() as stack:
+                for item in patches:
+                    stack.enter_context(item)
+                parse = stack.enter_context(patch.object(graph_pdf, "_extract_text"))
+                result = graph_pdf._serve(request)
+            parse.assert_not_called()
+            self.assertEqual(result, {"status": "unavailable", "error": "PDF reader limits could not be applied"})
 
     def test_page_count_is_checked_before_extraction(self):
         claimed = write_declared_page_count(self.folder / "claimed.pdf", 100_000)
