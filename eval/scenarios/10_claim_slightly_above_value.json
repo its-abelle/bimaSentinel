@@ -1,0 +1,18 @@
+{
+  "id": "claim_slightly_above_value",
+  "category": "claim amount disproportionate to vehicle value",
+  "description": "KES 3,201,000 claimed on a KES 3,200,000 valuation: 100.03%, which rounds to 100.0%.",
+  "claim": {
+    "claim_amount": 3201000
+  },
+  "required_evidence": [
+    {
+      "domain": "fraud",
+      "review_reason": "KES 3,201,000 is above the vehicle valuation of KES 3,200,000"
+    }
+  ],
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  }
+}

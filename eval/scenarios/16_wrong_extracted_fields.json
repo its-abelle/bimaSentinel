@@ -1,0 +1,43 @@
+{
+  "id": "wrong_extracted_fields",
+  "category": "wrong extracted fields",
+  "description": "The ID card shows a number in the wrong format and the P50 form names someone else, while the model still reports a name match.",
+  "attachments": {
+    "ID Card": {
+      "fields": {
+        "document_number": "XX-0000"
+      }
+    },
+    "P50 Form": {
+      "fields": {
+        "extracted_name": "Other Person"
+      }
+    }
+  },
+  "required_evidence": [
+    {
+      "domain": "document",
+      "review_reason": "id_card.png: document number format is invalid"
+    },
+    {
+      "domain": "document",
+      "review_reason": "p50_form.png: name does not match the claimant"
+    },
+    {
+      "domain": "document",
+      "key": "ID Card",
+      "status": "checked",
+      "ref": "ID Card XX-0000"
+    },
+    {
+      "domain": "document",
+      "key": "P50 Form attachment analysis",
+      "status": "conflict",
+      "ref": "p50_form.png"
+    }
+  ],
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "no_prefilled_metadata",
+  "category": "no prefilled metadata",
+  "description": "As from the web form: the claim lists document types without numbers or names, so every check rests on what the attachments show.",
+  "prefilled_metadata": false,
+  "required_evidence": [
+    {
+      "domain": "document",
+      "key": "ID Card",
+      "status": "checked",
+      "ref": "ID Card ID-FIXTURE01"
+    },
+    {
+      "domain": "document",
+      "key": "P50 Form attachment analysis",
+      "status": "checked",
+      "ref": "p50_form.png"
+    },
+    {
+      "domain": "document",
+      "key": "Name Consistency",
+      "status": "checked",
+      "ref": ""
+    }
+  ],
+  "expected": {
+    "routing": "STANDARD_REVIEW",
+    "complete": true
+  }
+}

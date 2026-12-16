@@ -1,0 +1,20 @@
+{
+  "id": "missing_police_abstract",
+  "category": "missing documents",
+  "description": "The police abstract is listed on the claim but no attachment was uploaded.",
+  "uploaded_documents": [
+    "ID Card",
+    "P50 Form",
+    "Driving License"
+  ],
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  },
+  "required_evidence": [
+    {
+      "domain": "document",
+      "review_reason": "missing attachment: Police Abstract"
+    }
+  ]
+}

@@ -25,4 +25,6 @@ dependencies = [
     "python-multipart>=0.0.12",
     "aiofiles>=24.1.0",
     "langchain-qwq>=0.3.5",
+    "pypdf>=7.4.0",
+    "pypdfium2>=5.15.2",
 ]

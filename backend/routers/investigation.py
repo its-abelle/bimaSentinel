@@ -1,12 +1,15 @@
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.auth import current_officer, officer_for_token
+from backend.config import settings
 from backend.db.database import async_session, get_db
-from backend.db.models import Claim, Document
+from backend.db.models import Claim, ClaimEvent, Document, Officer
+from backend.services.snapshots import needs_rerun_clause
 from graph.document.tools import document_type_label
 from backend.services.agent_service import (
     active_runs,
@@ -17,20 +20,30 @@ from backend.services.agent_service import (
     stream_claim_status,
 )
 
-router = APIRouter(prefix="/api/claims", tags=["investigation"])
+router = APIRouter(prefix="/api/claims", tags=["investigation"], dependencies=[Depends(current_officer)])
 
 
 
 @router.post("/{claim_id}/investigate")
-async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db)):
+async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db),
+                              officer: Officer = Depends(current_officer)):
     investigation_id = str(uuid4())
+    actor = officer.username
+    # Read before the update: a decidable claim may run again only when it has no saved result to decide on.
+    legacy = await db.scalar(select(Claim.status).where(Claim.id == claim_id, needs_rerun_clause()))
     updated = await db.execute(
         update(Claim)
-        .where(Claim.id == claim_id, Claim.status.in_(("pending", "failed", "stopped")))
+        .where(Claim.id == claim_id, or_(Claim.status.in_(("pending", "failed", "stopped")), needs_rerun_clause()))
         .values(status="investigating", investigation_id=investigation_id)
         .returning(Claim)
     )
     claim = updated.scalar_one_or_none()
+    if claim is not None and legacy:
+        db.add(ClaimEvent(claim_id=claim_id, event_type="investigation_rerun", actor=actor, payload={
+            "reason": "The claim had no saved investigation result to decide on.",
+            "previous_status": legacy,
+            "investigation_id": investigation_id,
+        }))
     if claim is None:
         status = await db.scalar(select(Claim.status).where(Claim.id == claim_id))
         if status is None:
@@ -44,7 +57,6 @@ async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db))
         select(Document).where(Document.claim_id == claim_id)
     )
     docs = doc_result.scalars().all()
-    image_docs = [document for document in docs if not document.filename.lower().endswith(".pdf")]
     submitted = [
         {"doc_type": document_type_label(item)} if isinstance(item, str) else item
         for item in (claim.documents_submitted or [])
@@ -72,8 +84,10 @@ async def start_investigation(claim_id: str, db: AsyncSession = Depends(get_db))
         "customer_name": claim.customer_name or "",
         "customer_email": claim.customer_email or "",
         "customer_phone": claim.customer_phone or "",
-        "uploaded_document_paths": [document.stored_path for document in image_docs],
-        "uploaded_document_types": [document.doc_type for document in image_docs],
+        # Images and PDFs; the investigation may read only these registered paths.
+        "uploaded_document_paths": [document.stored_path for document in docs],
+        "uploaded_document_types": [document.doc_type for document in docs],
+        "uploaded_document_ids": [document.id for document in docs],
     }
     run = register_investigation(claim_id, investigation_id)
     try:
@@ -109,15 +123,21 @@ async def stop_investigation(claim_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/{claim_id}/stream")
-async def stream_investigation(claim_id: str):
+async def stream_investigation(claim_id: str, request: Request):
     async with async_session() as session:
         result = await session.execute(select(Claim.status, Claim.investigation_id).where(Claim.id == claim_id))
         claim = result.one_or_none()
     if claim is None:
         raise HTTPException(status_code=404, detail="Claim not found")
+    token = request.cookies.get(settings.SESSION_COOKIE_NAME)
+
+    async def still_signed_in() -> bool:
+        # The stream outlives this request's dependencies; check the session in a fresh transaction.
+        async with async_session() as session:
+            return await officer_for_token(session, token) is not None
 
     return StreamingResponse(
-        stream_claim_status(claim_id, claim.status, claim.investigation_id),
+        stream_claim_status(claim_id, claim.status, claim.investigation_id, still_signed_in),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

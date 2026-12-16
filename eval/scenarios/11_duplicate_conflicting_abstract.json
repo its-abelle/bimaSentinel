@@ -1,0 +1,36 @@
+{
+  "id": "duplicate_conflicting_abstract",
+  "category": "conflicting attachments",
+  "description": "A second police abstract PDF shows a different OB number from the first.",
+  "extra_attachments": [
+    {
+      "doc_type": "Police Abstract",
+      "format": "pdf",
+      "fields": {
+        "document_number": "OB-2025-999"
+      }
+    }
+  ],
+  "required_evidence": [
+    {
+      "domain": "document",
+      "review_reason": "conflicting Police Abstract attachments (document number): police_abstract.png, police_abstract-2.pdf"
+    },
+    {
+      "domain": "document",
+      "key": "Police Abstract attachment analysis",
+      "status": "conflict",
+      "ref": "police_abstract-2.pdf"
+    },
+    {
+      "domain": "document",
+      "key": "Police Abstract attachment analysis",
+      "status": "checked",
+      "ref": "police_abstract.png"
+    }
+  ],
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  }
+}

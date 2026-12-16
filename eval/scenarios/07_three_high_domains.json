@@ -1,0 +1,113 @@
+{
+  "id": "three_high_domains",
+  "category": "3+ HIGH domains",
+  "description": "Synthetic registry responses put the vehicle, customer and fraud checks at HIGH; the aggregator escalates to CRITICAL.",
+  "extra_tools": {
+    "vehicle": [
+      [
+        "lookup_vehicle_usage",
+        {
+          "registration_number": "KCA 001A"
+        }
+      ],
+      [
+        "lookup_vehicle_claim_history",
+        {
+          "registration_number": "KCA 001A"
+        }
+      ],
+      [
+        "lookup_vehicle_accident_history",
+        {
+          "registration_number": "KCA 001A"
+        }
+      ]
+    ],
+    "customer": [
+      [
+        "check_payment_history",
+        {
+          "customer_id": "CUS-001"
+        }
+      ]
+    ]
+  },
+  "tool_results": {
+    "lookup_vehicle_usage": {
+      "registration_number": "KCA 001A",
+      "usage_type": "Taxi"
+    },
+    "lookup_vehicle_claim_history": {
+      "registration_number": "KCA 001A",
+      "claim_count": 1
+    },
+    "lookup_vehicle_accident_history": {
+      "registration_number": "KCA 001A",
+      "accident_count": 1
+    },
+    "check_customer_claims": {
+      "customer_id": "CUS-001",
+      "claim_count_total": 4,
+      "claim_frequency": "High"
+    },
+    "check_payment_history": {
+      "customer_id": "CUS-001",
+      "payment_defaults": 2,
+      "payment_history": "Irregular"
+    },
+    "evaluate_fraud_rules": {
+      "customer_id": "CUS-001",
+      "vehicle_reg": "KCA 001A",
+      "policy_number": "POL-001",
+      "matching_rules_count": 3,
+      "total_rule_weight": 50,
+      "matching_rules": [
+        {
+          "rule_id": "SYN-001",
+          "name": "Synthetic repeat claimant",
+          "severity": "High"
+        },
+        {
+          "rule_id": "SYN-002",
+          "name": "Synthetic commercial use",
+          "severity": "Medium"
+        },
+        {
+          "rule_id": "SYN-003",
+          "name": "Synthetic irregular premiums",
+          "severity": "Medium"
+        }
+      ],
+      "not_evaluated_rule_ids": []
+    }
+  },
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": true,
+    "breakdown": {
+      "vehicle": {
+        "level": "HIGH"
+      },
+      "customer": {
+        "level": "HIGH"
+      },
+      "fraud": {
+        "level": "HIGH"
+      }
+    }
+  },
+  "required_evidence": [
+    {
+      "domain": "customer",
+      "key": "Total Claims",
+      "status": "checked",
+      "ref": "CUS-001"
+    },
+    {
+      "domain": "fraud",
+      "key": "Rule SYN-001",
+      "status": "checked",
+      "ref": "CUS-001"
+    }
+  ]
+}

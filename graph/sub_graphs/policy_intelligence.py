@@ -341,7 +341,7 @@ def parse_output(state: PolicyIntelligenceState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
-    return require_evidence(result, "policy", gaps)
+    return require_evidence(result, "policy", gaps, messages, {"policy_number": state.get("policy_number", "")})
 
 
 # ---------------------------------------------------------------------------

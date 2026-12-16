@@ -268,7 +268,7 @@ def parse_output(state: PoliceReportVerificationState) -> dict:
         "confidence": confidence,
         "summary": summary_text,
     }
-    return require_evidence(result, "police", gaps)
+    return require_evidence(result, "police", gaps, messages, {"report_number": state.get("police_report_number", "")})
 
 
 builder = StateGraph(

@@ -33,6 +33,7 @@ class InvestigationStreamTests(IsolatedAsyncioTestCase):
 
         claim = SimpleNamespace(status="investigating")
         session = AsyncMock()
+        session.add = Mock()
         session.execute.return_value = Mock(scalar_one_or_none=Mock(return_value=claim))
         session_context = Mock()
         session_context.return_value = AsyncMock()
@@ -46,6 +47,10 @@ class InvestigationStreamTests(IsolatedAsyncioTestCase):
 
         assess.assert_awaited_once()
         session.commit.assert_awaited_once()
+        event = session.add.call_args.args[0]
+        self.assertEqual(event.event_type, "investigation_completed")
+        self.assertEqual(event.payload["recommendation"], "MANUAL_REVIEW")
+        self.assertEqual(event.payload["overall_risk_score"], 64)
         self.assertEqual(claim.overall_risk_score, 64)
         self.assertEqual(claim.final_recommendation, "MANUAL_REVIEW")
         self.assertEqual(claim.status, "completed")

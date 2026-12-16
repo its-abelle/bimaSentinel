@@ -1,5 +1,6 @@
 import { Link, useLocation } from "react-router-dom"
-import { Shield, FileText, LayoutDashboard } from "lucide-react"
+import { Shield, FileText, LayoutDashboard, LogOut } from "lucide-react"
+import { useAuth } from "@/hooks/useAuth"
 
 const navLinks = [
   { to: "/dashboard", label: "Claims queue", icon: LayoutDashboard },
@@ -8,6 +9,7 @@ const navLinks = [
 
 export default function Header() {
   const location = useLocation()
+  const { officer, signOut } = useAuth()
 
   return (
     <header className="border-b border-border bg-surface">
@@ -40,6 +42,15 @@ export default function Header() {
               </Link>
             )
           })}
+          {officer && (
+            <span className="ml-2 flex items-center gap-1 border-l border-border pl-3 text-sm text-text-secondary">
+              <span title={officer.username}>{officer.display_name}</span>
+              <button type="button" onClick={() => { void signOut() }}
+                className="flex items-center gap-1.5 rounded-md px-3 py-2 font-medium hover:bg-border/40 hover:text-text">
+                <LogOut size={16} aria-hidden="true" /> Sign out
+              </button>
+            </span>
+          )}
         </nav>
       </div>
     </header>

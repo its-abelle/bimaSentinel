@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncGenerator
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -13,7 +14,7 @@ from typing import cast
 from sqlalchemy import select, update
 
 from backend.db.database import async_session
-from backend.db.models import Claim
+from backend.db.models import Claim, ClaimEvent
 from graph.investigation_limits import (
     InvestigationBudget,
     InvestigationCancelled,
@@ -24,6 +25,12 @@ from graph.main import compiled_main, MainState
 from backend.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+# Idle streams send a comment this often; the officer's session is re-checked at the same interval.
+HEARTBEAT_SECONDS = 15.0
+SESSION_ENDED = "Your session has ended. Sign in again to follow this investigation."
+SessionCheck = Callable[[], Awaitable[bool]]
 
 
 @dataclass
@@ -43,8 +50,14 @@ class InvestigationRun:
         self.finished = True
         self.updated.set()
 
-    async def subscribe(self) -> AsyncGenerator[str, None]:
+    async def subscribe(self, still_authorized: SessionCheck | None = None) -> AsyncGenerator[str, None]:
+        """Yield the run's events, with a heartbeat while idle.
+
+        `still_authorized` is re-checked at least every heartbeat interval, busy or idle; when it
+        fails, the stream ends with an error event.
+        """
         last_seen = 0
+        checked_at = time.monotonic()
         while True:
             batch = self.events[last_seen:]
             last_seen += len(batch)
@@ -54,9 +67,14 @@ class InvestigationRun:
                 continue
             if self.finished:
                 return
+            if still_authorized is not None and time.monotonic() - checked_at >= HEARTBEAT_SECONDS:
+                if not await still_authorized():
+                    yield _sse("error", {"error": SESSION_ENDED})
+                    return
+                checked_at = time.monotonic()
             self.updated.clear()
             try:
-                await asyncio.wait_for(self.updated.wait(), timeout=15)
+                await asyncio.wait_for(self.updated.wait(), timeout=HEARTBEAT_SECONDS)
             except TimeoutError:
                 yield ": keep-alive\n\n"
 
@@ -94,7 +112,9 @@ def finish_investigation(claim_id: str, run: InvestigationRun) -> None:
 
 def launch_investigation(claim: dict, run: InvestigationRun) -> None:
     if not run.finished:
-        run.budget.allowed_image_paths = frozenset(Path(path).resolve() for path in claim.get("uploaded_document_paths", ()))
+        paths = [Path(path).resolve() for path in claim.get("uploaded_document_paths", ())]
+        run.budget.allowed_image_paths = frozenset(paths)
+        run.budget.attachment_types = dict(zip(paths, claim.get("uploaded_document_types", ())))
         run.task = asyncio.create_task(_drive_investigation(claim, run))
 
 
@@ -144,10 +164,11 @@ async def _drive_investigation(claim: dict, run: InvestigationRun) -> None:
         finish_investigation(claim_id, run)
 
 
-async def stream_claim_status(claim_id: str, status: str, investigation_id: str | None) -> AsyncGenerator[str, None]:
+async def stream_claim_status(claim_id: str, status: str, investigation_id: str | None,
+                              still_authorized: SessionCheck | None = None) -> AsyncGenerator[str, None]:
     run = active_runs.get(claim_id)
     if status == "investigating" and run is not None and run.id == investigation_id:
-        async for event in run.subscribe():
+        async for event in run.subscribe(still_authorized):
             yield event
     elif status in ("completed", "finalized", "decision_pending"):
         yield _sse("complete", {"claim_id": claim_id, "status": status})
@@ -234,9 +255,35 @@ async def run_investigation(claim: dict) -> AsyncGenerator[str, None]:
             return
         _update_claim_from_state(db_claim, cast(MainState, final_state))
         db_claim.status = "completed"
+        session.add(ClaimEvent(
+            claim_id=claim_id,
+            event_type="investigation_completed",
+            actor="system",
+            payload={
+                "investigation_id": claim.get("investigation_id"),
+                "recommendation": final_state.get("final_recommendation", ""),
+                "overall_risk_level": final_state.get("overall_risk_level", ""),
+                "overall_risk_score": final_state.get("overall_risk_score", 0),
+                "breakdown": final_state.get("breakdown", {}),
+                "override_reason": final_state.get("override_reason", ""),
+                "findings": list(final_state.get("findings", [])),
+                "evidence": list(final_state.get("evidence", [])),
+                "attachments": _attachment_refs(claim),
+            },
+        ))
         await session.commit()
 
     yield _sse("complete", {"claim_id": claim_id, "status": "completed"})
+
+
+def _attachment_refs(claim: dict) -> list[dict]:
+    """The attachments this investigation read, by document id, type and stored file name."""
+    paths = claim.get("uploaded_document_paths", [])
+    ids = claim.get("uploaded_document_ids") or [Path(path).stem for path in paths]
+    return [
+        {"document_id": document_id, "doc_type": doc_type, "stored_name": Path(path).name}
+        for document_id, doc_type, path in zip(ids, claim.get("uploaded_document_types", []), paths)
+    ]
 
 
 def _update_claim_from_state(db_claim, state: MainState):

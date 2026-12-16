@@ -1,0 +1,24 @@
+{
+  "id": "loss_outside_policy_term",
+  "category": "coverage dispute",
+  "description": "Loss on 2025-06-10 under POL-003, whose term ended on 2025-05-31.",
+  "claim": {
+    "vehicle_registration": "KCA 003C",
+    "customer_id": "CUS-003",
+    "policy_number": "POL-003",
+    "police_report_number": "OB-2025-003",
+    "incident_date": "2025-06-10",
+    "market_value": 4500000,
+    "claim_amount": 50000
+  },
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  },
+  "required_evidence": [
+    {
+      "domain": "policy",
+      "review_reason": "falls outside the policy term"
+    }
+  ]
+}

@@ -244,6 +244,8 @@ def run_document(state: MainState) -> dict:
             "documents_submitted": state.get("documents_submitted", []),
             "received_document_types": state.get("received_document_types", []),
             "customer_name": state.get("customer_name", ""),
+            "incident_date": state.get("incident_date", ""),
+            "police_report_number": state.get("police_report_number", ""),
             "uploaded_document_paths": state.get("uploaded_document_paths", []),
             "uploaded_document_types": state.get("uploaded_document_types", []),
         },

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import Boolean, Column, DateTime, Enum, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.sqlite import JSON
@@ -198,6 +198,7 @@ class Claim(Base):
     human_decision = Column(String(20), nullable=True)
     human_decision_notes = Column(Text, default="")
     human_decision_at = Column(DateTime, nullable=True)
+    human_decision_by = Column(String(100), nullable=True)
 
     # --- Timestamps ---
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -205,6 +206,7 @@ class Claim(Base):
 
     # --- Relations ---
     documents = relationship("Document", back_populates="claim", cascade="all, delete-orphan")
+    events = relationship("ClaimEvent", back_populates="claim", cascade="all, delete-orphan")
 
 
 class Document(Base):
@@ -218,3 +220,46 @@ class Document(Base):
     uploaded_at = Column(DateTime, default=datetime.utcnow)
 
     claim = relationship("Claim", back_populates="documents")
+
+
+class ClaimEvent(Base):
+    """Append-only audit trail of investigation results and officer decisions."""
+
+    __tablename__ = "claim_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    claim_id = Column(String(36), ForeignKey("claims.id"), nullable=False, index=True)
+    event_type = Column(String(50), nullable=False)
+    actor = Column(String(100), nullable=False, default="system")
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC).replace(tzinfo=None))
+    payload = Column(JSON, default=dict)
+
+    claim = relationship("Claim", back_populates="events")
+
+
+class Officer(Base):
+    """A claims officer who can sign in, review claims and record decisions."""
+
+    __tablename__ = "officers"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    username = Column(String(100), nullable=False, unique=True)
+    display_name = Column(String(100), nullable=False)
+    role = Column(Enum("officer", "admin", name="officer_role"), nullable=False, default="officer")
+    password_hash = Column(String(300), nullable=False)
+    # Set at startup for an officer the environment no longer configures; such officers cannot sign in.
+    disabled = Column(Boolean, nullable=False, default=False, server_default="0")
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC).replace(tzinfo=None))
+
+
+class OfficerSession(Base):
+    """A signed-in browser session. Only the SHA-256 of the cookie token is stored."""
+
+    __tablename__ = "officer_sessions"
+
+    token_hash = Column(String(64), primary_key=True)
+    officer_id = Column(Integer, ForeignKey("officers.id"), nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC).replace(tzinfo=None))
+    expires_at = Column(DateTime, nullable=False)
+
+    officer = relationship("Officer", lazy="joined")

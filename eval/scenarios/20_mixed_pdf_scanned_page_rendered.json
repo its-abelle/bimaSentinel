@@ -1,0 +1,26 @@
+{
+  "id": "mixed_pdf_scanned_page_rendered",
+  "category": "mixed text and scanned PDF",
+  "description": "The abstract PDF has a text cover sheet and one scanned page; the scanned page is rendered, so every page is covered.",
+  "attachments": {
+    "Police Abstract": {
+      "format": "pdf",
+      "pdf_pages": [
+        "{summary}",
+        ""
+      ]
+    }
+  },
+  "required_evidence": [
+    {
+      "domain": "document",
+      "key": "Police Abstract attachment analysis",
+      "status": "checked",
+      "ref": "police_abstract.pdf"
+    }
+  ],
+  "expected": {
+    "routing": "STANDARD_REVIEW",
+    "complete": true
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "id": "missing_extracted_fields",
+  "category": "missing extracted fields",
+  "description": "The driving licence reading has no number and the police abstract reading has no date, though both say complete.",
+  "attachments": {
+    "Driving License": {
+      "fields": {
+        "document_number": ""
+      }
+    },
+    "Police Abstract": {
+      "fields": {
+        "document_date": ""
+      }
+    }
+  },
+  "required_evidence": [
+    {
+      "domain": "document",
+      "review_reason": "driving_license.png: document number not extracted"
+    },
+    {
+      "domain": "document",
+      "review_reason": "police_abstract.png: document date not extracted"
+    },
+    {
+      "domain": "document",
+      "key": "Driving License attachment analysis",
+      "status": "missing",
+      "ref": "driving_license.png"
+    }
+  ],
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  }
+}

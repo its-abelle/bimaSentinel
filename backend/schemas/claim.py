@@ -21,6 +21,9 @@ class ClaimCreate(BaseModel):
 class ClaimResponse(BaseModel):
     id: str
     status: str
+    investigation_id: str | None = None
+    # Decidable but without a saved result for its current run (e.g. completed before runs had ids).
+    needs_rerun: bool = False
     vehicle_registration: str
     customer_id: str
     policy_number: str
@@ -47,6 +50,7 @@ class ClaimResponse(BaseModel):
     human_decision: str | None
     human_decision_notes: str
     human_decision_at: datetime | None
+    human_decision_by: str | None = None
 
     created_at: str
     updated_at: str
@@ -99,5 +103,27 @@ class ClaimListSummary(BaseModel):
 
 
 class DecisionCreate(BaseModel):
+    """An officer's decision. The reviewer is the signed-in officer, never a field of the request."""
+
     decision: str = Field(..., pattern=r"^(APPROVE|REJECT|CONDITIONAL)$")
-    notes: str = ""
+    # The investigation the officer reviewed; the decision is rejected if the claim has moved on.
+    investigation_id: str = Field(..., min_length=1, max_length=36)
+    notes: str = Field("", max_length=4000)
+
+    model_config = {"extra": "forbid"}
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def strip_text(cls, v: str) -> str:
+        return v.strip() if isinstance(v, str) else v
+
+
+class ClaimEventResponse(BaseModel):
+    id: int
+    claim_id: str
+    event_type: str
+    actor: str
+    created_at: datetime
+    payload: dict[str, Any]
+
+    model_config = {"from_attributes": True}

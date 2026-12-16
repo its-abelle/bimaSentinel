@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
-router = APIRouter(prefix="/api/customers", tags=["customers"])
+from backend.auth import current_officer
+
+router = APIRouter(prefix="/api/customers", tags=["customers"], dependencies=[Depends(current_officer)])
 
 _MOCK_DIR = Path(__file__).resolve().parent.parent.parent / "graph" / "mock-data"
 

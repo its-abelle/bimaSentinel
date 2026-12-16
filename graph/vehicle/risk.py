@@ -176,7 +176,7 @@ def build_findings_and_evidence(data: dict) -> tuple[list[str], list[dict]]:
         evidence.append({"key": "Owner", "value": "Mismatch"})
 
     # Policy
-    if data.get("policy_vehicle_match"):
+    if data.get("policy_match"):
         findings.append("Vehicle covered by submitted policy")
         evidence.append({"key": "Policy Match", "value": "Yes"})
     else:

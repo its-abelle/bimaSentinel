@@ -96,3 +96,27 @@ class LangGraphBudgetTests(IsolatedAsyncioTestCase):
             active_budget.reset(token)
 
         self.assertEqual(budget.attempts, 1)
+
+
+class AttachmentAuthorizationTests(TestCase):
+    def test_reads_fail_closed_without_an_investigation(self):
+        from graph.document.tools import read_pdf_document
+        from graph.investigation_limits import attachment_error
+
+        self.assertIsNone(active_budget.get())
+        with patch.dict("os.environ", {"BIMA_ALLOW_UNREGISTERED_ATTACHMENTS": ""}):
+            self.assertIn("No investigation", attachment_error(__file__))
+            with patch("graph.pdf.subprocess.Popen") as worker:
+                result = read_pdf_document.invoke({"file_path": __file__.replace(".py", ".pdf")})
+            worker.assert_not_called()
+            self.assertIn("No investigation", result)
+        # Notebooks and developer tools opt in explicitly.
+        with patch.dict("os.environ", {"BIMA_ALLOW_UNREGISTERED_ATTACHMENTS": "1"}):
+            self.assertIsNone(attachment_error(__file__))
+        token = active_budget.set(InvestigationBudget())
+        try:
+            with patch.dict("os.environ", {"BIMA_ALLOW_UNREGISTERED_ATTACHMENTS": "1"}):
+                # Inside an investigation only the claim's registered attachments are readable.
+                self.assertIn("outside the claim", attachment_error(__file__))
+        finally:
+            active_budget.reset(token)
