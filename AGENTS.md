@@ -49,7 +49,7 @@ Sign in at `/login`. With `BIMA_ENV=local` and `BIMA_DEMO_ACCOUNTS=1` (both requ
 | `graph/document/tools.py` | Attachment tools; a tool-free extraction call returns only `DocumentExtraction` fields (strict pydantic schema), never raw text |
 | `graph/sub_graphs/document_intelligence.py` | Per-attachment gate: reading, code-side name/number/date checks, expiry per attachment, page coverage, duplicate conflicts |
 | `graph/vision.py` | Groq vision calls for images and rendered PDF pages, limited to the claim's registered attachments |
-| `graph/investigation_limits.py` | Shared model-attempt budget, cancellation, tool-round limit and the registered-attachment check |
+| `graph/investigation_limits.py` | Shared model-attempt budget, cancellation, tool-round limit, and the registered-attachment check and type registry. With no active investigation, attachment reads fail closed unless `BIMA_ALLOW_UNREGISTERED_ATTACHMENTS=1` (notebooks and developer tools only) |
 | `graph/aggregator/risk.py` | Rule-based risk aggregation (weighted average, CRITICAL override, 3+ HIGH escalation, UNKNOWN when any check lacks evidence unless a known CRITICAL stands); breakdown entries carry `complete` |
 | `graph/recommendation/risk.py` | Review routing: `STANDARD_REVIEW` only when overall risk is LOW and no check is HIGH or CRITICAL; everything else is `MANUAL_REVIEW`. Settlement is always 0; an officer decides |
 | `backend/services/agent_service.py` | `run_investigation()` — invokes `compiled_main.astream_events()`, yields SSE, persists results and the `investigation_completed` event |

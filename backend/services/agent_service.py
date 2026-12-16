@@ -112,7 +112,9 @@ def finish_investigation(claim_id: str, run: InvestigationRun) -> None:
 
 def launch_investigation(claim: dict, run: InvestigationRun) -> None:
     if not run.finished:
-        run.budget.allowed_image_paths = frozenset(Path(path).resolve() for path in claim.get("uploaded_document_paths", ()))
+        paths = [Path(path).resolve() for path in claim.get("uploaded_document_paths", ())]
+        run.budget.allowed_image_paths = frozenset(paths)
+        run.budget.attachment_types = dict(zip(paths, claim.get("uploaded_document_types", ())))
         run.task = asyncio.create_task(_drive_investigation(claim, run))
 
 
