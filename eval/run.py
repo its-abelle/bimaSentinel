@@ -11,8 +11,9 @@ provider boundary by deterministic fakes. No credentials are used.
 
 Importing this module changes nothing: credentials are blanked and tools are
 patched only while evaluate() runs. Writes eval/out/<git-sha>.json and exits
-non-zero if a case misroutes, misses a required evidence item, or an
-incomplete case reaches standard review.
+non-zero if a case misroutes, misses a required evidence item, has a
+different evidence completeness than the scenario expects, or an incomplete
+case reaches standard review.
 """
 
 import base64
@@ -185,8 +186,12 @@ def fake_vision_model(specs: list[dict]) -> Callable:
 
     def respond(messages):
         images = [part["image_url"]["url"].split(",", 1)[1] for part in messages[0].content if part["type"] == "image_url"]
+        prompt = "".join(part["text"] for part in messages[0].content if part["type"] == "text")
         reply = by_bytes.get(images[0]) if len(images) == 1 else None
-        # Rendered PDF pages: the fixture's fields are not legible in a blank rendering.
+        if reply is None and "</document>" in prompt:
+            # Scanned pages of a mixed PDF: blank renderings add nothing, the text-layer pages are readable.
+            reply = _extraction_from_text(prompt)
+        # Otherwise rendered PDF pages: the fixture's fields are not legible in a blank rendering.
         return json.dumps(reply or {**CLEAN_EXTRACTION, "extracted_name": "", "completeness": "partial"})
 
     return lambda **kwargs: FakeProvider(respond)
@@ -212,10 +217,25 @@ def scripted_model(calls: list[tuple[str, dict]]) -> Callable:
     return respond
 
 
-def default_plans(claim: dict, documents: list[str], specs: list[dict]) -> dict[str, list[tuple[str, dict]]]:
+NAME_FIELDS = {"ID Card": "full_name", "Police Abstract": "claimant_name", "P50 Form": "claimant_name",
+               "Driving License": "full_name"}
+
+
+def submitted_records(documents: list[str], prefilled: bool) -> list[dict]:
+    """The claim's document list: with the structured fields a form could carry, or (like the web form) none."""
+    return [{"doc_type": kind, "fields": DOCUMENTS[kind][2] if prefilled else {}} for kind in documents]
+
+
+def default_plans(claim: dict, documents: list[str], specs: list[dict],
+                  prefilled: bool = True) -> dict[str, list[tuple[str, dict]]]:
     registration, customer = claim["vehicle_registration"], claim["customer_id"]
     policy, report = claim["policy_number"], claim["police_report_number"]
-    records = [{"doc_type": kind, "fields": DOCUMENTS[kind][2]} for kind in documents]
+    if prefilled:
+        records = submitted_records(documents, True)
+    else:
+        # Without recorded fields the agent compares the names the attachments returned.
+        records = [{"doc_type": spec["doc_type"], "fields": {NAME_FIELDS[spec["doc_type"]]: spec["fields"]["extracted_name"]}}
+                   for spec in specs if spec["fields"]["extracted_name"]]
     reads = [
         ("read_pdf_document" if spec["format"] == "pdf" else "analyze_document_image",
          {"file_path" if spec["format"] == "pdf" else "image_path": spec["path"], "doc_type": spec["doc_type"],
@@ -227,7 +247,7 @@ def default_plans(claim: dict, documents: list[str], specs: list[dict]) -> dict[
     attached = {spec["doc_type"] for spec in specs}
     numbers = list(dict.fromkeys(
         [(spec["doc_type"], spec["fields"]["document_number"]) for spec in specs]
-        + [(kind, DOCUMENTS[kind][1]) for kind in documents if kind not in attached]
+        + [(kind, DOCUMENTS[kind][1]) for kind in documents if kind not in attached and prefilled]
     ))
     expiry = [(spec["doc_type"], spec["fields"]["document_date"], spec["path"])
               for spec in specs if spec["doc_type"] in DATED_DOCUMENTS]
@@ -360,7 +380,8 @@ def run_case(scenario: dict) -> dict:
     folder = Path(tempfile.mkdtemp(prefix="bima-eval-"))
     try:
         write_attachments(folder, specs)
-        plans = default_plans(claim, documents, specs)
+        prefilled = scenario.get("prefilled_metadata", True)
+        plans = default_plans(claim, documents, specs, prefilled)
         for domain, skipped in scenario.get("skip_tools", {}).items():
             plans[domain] = [call for call in plans[domain] if call[0] not in skipped]
         for domain, calls in scenario.get("extra_tools", {}).items():
@@ -368,7 +389,7 @@ def run_case(scenario: dict) -> dict:
 
         state = {
             **claim,
-            "documents_submitted": [{"doc_type": kind, "fields": DOCUMENTS[kind][2]} for kind in documents],
+            "documents_submitted": submitted_records(documents, prefilled),
             "received_document_types": list(dict.fromkeys(spec["doc_type"] for spec in specs)),
             "uploaded_document_paths": [spec["path"] for spec in specs],
             "uploaded_document_types": [DOCUMENTS[spec["doc_type"]][0] for spec in specs],
@@ -407,6 +428,10 @@ def run_case(scenario: dict) -> dict:
         got = {key: breakdown.get(domain, {}).get(key) for key in want}
         if got != want:
             failures.append(f"breakdown {domain}: expected {want}, got {got}")
+    actual_complete = not unknown and not incomplete and not statuses["missing"] and not statuses["unavailable"]
+    if actual_complete != expected.get("complete", True):
+        failures.append(f"evidence completeness: expected {'complete' if expected.get('complete', True) else 'a gap'}, "
+                        f"got {'complete' if actual_complete else 'gaps in ' + (', '.join(incomplete or unknown) or 'evidence')}")
     record = json.dumps({"findings": result.get("findings", []), "evidence": evidence})
     failures += [f"output contains forbidden text {text!r}" for text in scenario.get("forbidden_text", [])
                  if text.casefold() in record.casefold()]
@@ -420,7 +445,7 @@ def run_case(scenario: dict) -> dict:
         "passed": actual_routing == expected["routing"] and not failures,
         "expected_complete": expected.get("complete", True),
         # Any gap, unread source or incomplete domain makes the evidence incomplete.
-        "actual_complete": not unknown and not incomplete and not statuses["missing"] and not statuses["unavailable"],
+        "actual_complete": actual_complete,
         "unknown_domains": unknown,
         "incomplete_domains": incomplete,
         "overall_risk_level": result.get("overall_risk_level", ""),
@@ -530,7 +555,7 @@ def main() -> int:
         for failure in case["evidence_failures"]:
             print(f"      {failure}")
     summary = report["summary"]
-    print(f"\n{summary['passed']}/{summary['cases']} cases passed (routing and required evidence); "
+    print(f"\n{summary['passed']}/{summary['cases']} cases passed (routing, required evidence, completeness); "
           f"{summary['complete_cases']}/{summary['cases']} cases had complete evidence")
     print(f"Evidence items checked or in conflict: {summary['evidence_completeness']:.1%} "
           f"{summary['evidence_status_totals']}; with a source: {summary['evidence_source_share']:.1%}")

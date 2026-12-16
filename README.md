@@ -99,7 +99,7 @@ These checks run without live model or SMS credentials.
 uv run --no-sync python eval/run.py
 ```
 
-The evaluation runs each of the 15 synthetic scenarios in `eval/scenarios/` through the full investigation, offline. The scenarios cover:
+The evaluation runs each of the 20 synthetic scenarios in `eval/scenarios/` through the full investigation, offline. The scenarios cover:
 
 - a routine claim;
 - a loss outside the policy term;
@@ -113,11 +113,15 @@ The evaluation runs each of the 15 synthetic scenarios in `eval/scenarios/` thro
 - a truncated PDF;
 - a missing expiry check;
 - a PDF with injected instructions;
-- a critical fraud result alongside missing evidence.
+- a critical fraud result alongside missing evidence;
+- attachments whose extracted number has the wrong format or whose name belongs to someone else;
+- attachment readings with a blank number or date;
+- a claim with no prefilled document fields, as the web form submits it, checked from the attachments alone;
+- mixed PDFs with a text cover sheet and scanned pages, one fully covered and one with a page beyond the vision limit.
 
-The agents follow a scripted tool plan. Attachments are real files, including small PDFs, and the extraction and vision models are replaced by fixed fakes. The run needs no credentials and gives the same result each time. Importing `eval/run.py` changes nothing; credentials are blanked only while the evaluation runs.
+The agents follow a scripted tool plan that, like a real agent, validates the numbers the attachments return and checks each dated attachment's own date. Attachments are real files, including small PDFs, and the extraction and vision models are replaced by fixed fakes. The run needs no credentials and gives the same result each time. Importing `eval/run.py` changes nothing; credentials are blanked only while the evaluation runs.
 
-Each scenario lists the evidence it requires: a status and reference, or a reason for review. A case passes only when its routing and all of its required evidence are correct. The command writes `eval/out/<git-sha>.json`, with the code version, hashes of the mock data and rule files, per-case results and a confusion matrix. It reports evidence completeness, counting unavailable items as incomplete. At the time of writing, all 15 cases pass. Only 4 of the 15 cases have complete evidence, by design, and 97.2% of evidence items were checked or found in conflict. The command exits with an error if any case fails or if an incomplete case reaches standard review.
+Each scenario lists the evidence it requires: a status and reference, or a reason for review. A case passes only when its routing, all of its required evidence, and its evidence completeness (complete or with a gap) match the scenario. The command writes `eval/out/<git-sha>.json`, with the code version, hashes of the mock data and rule files, per-case results and a confusion matrix. It reports evidence completeness, counting unavailable items as incomplete. At the time of writing, all 20 cases pass. Only 6 of the 20 cases have complete evidence, by design, and 96.5% of evidence items were checked or found in conflict. The command exits with an error if any case fails or if an incomplete case reaches standard review.
 
 ## Explore the architecture
 

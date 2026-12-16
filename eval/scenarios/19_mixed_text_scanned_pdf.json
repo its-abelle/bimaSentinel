@@ -1,0 +1,33 @@
+{
+  "id": "mixed_text_scanned_pdf",
+  "category": "mixed text and scanned PDF",
+  "description": "The abstract PDF has a text cover sheet followed by four scanned pages; three are rendered for vision and the fifth is not inspected.",
+  "attachments": {
+    "Police Abstract": {
+      "format": "pdf",
+      "pdf_pages": [
+        "{summary}",
+        "",
+        "",
+        "",
+        ""
+      ]
+    }
+  },
+  "required_evidence": [
+    {
+      "domain": "document",
+      "review_reason": "police_abstract.pdf: page(s) 5 not inspected"
+    },
+    {
+      "domain": "document",
+      "key": "Police Abstract attachment analysis",
+      "status": "missing",
+      "ref": "police_abstract.pdf"
+    }
+  ],
+  "expected": {
+    "routing": "MANUAL_REVIEW",
+    "complete": false
+  }
+}

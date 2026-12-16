@@ -22,6 +22,10 @@ REQUIRED_CATEGORIES = {
     "missing check",
     "prompt injection",
     "known severity with a gap",
+    "wrong extracted fields",
+    "missing extracted fields",
+    "no prefilled metadata",
+    "mixed text and scanned PDF",
 }
 
 
@@ -36,7 +40,7 @@ class EvaluationScenarioTests(TestCase):
             logging.disable(logging.NOTSET)
 
     def test_scenarios_cover_the_required_cases(self):
-        self.assertGreaterEqual(len(self.scenarios), 15)
+        self.assertGreaterEqual(len(self.scenarios), 20)
         self.assertLessEqual(REQUIRED_CATEGORIES, {scenario["category"] for scenario in self.scenarios})
         self.assertEqual(len({scenario["id"] for scenario in self.scenarios}), len(self.scenarios))
 
@@ -79,6 +83,23 @@ class EvaluationScenarioTests(TestCase):
                          {"score": 100, "level": "CRITICAL", "complete": False})
         # Attachment readings go through the fake providers: one extraction per attachment.
         self.assertEqual(by_id["injected_instruction_pdf"]["model_requests"], 4)
+
+    def test_completeness_differing_from_the_scenario_fails_the_case(self):
+        by_id = {scenario["id"]: scenario for scenario in self.scenarios}
+        flipped = [
+            {**by_id["routine"], "expected": {**by_id["routine"]["expected"], "complete": False}},
+            {**by_id["police_report_mismatch"], "expected": {**by_id["police_report_mismatch"]["expected"], "complete": False}},
+        ]
+        logging.disable(logging.WARNING)
+        try:
+            cases = evaluate(flipped)["cases"]
+        finally:
+            logging.disable(logging.NOTSET)
+        for case in cases:
+            with self.subTest(case=case["id"]):
+                self.assertTrue(case["routed_as_expected"])
+                self.assertFalse(case["passed"])
+                self.assertIn("evidence completeness: expected a gap, got complete", case["evidence_failures"])
 
     def test_unavailable_items_count_as_incomplete(self):
         from eval.run import check_required_evidence
